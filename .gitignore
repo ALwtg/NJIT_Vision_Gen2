@@ -1,18 +1,115 @@
-.vscode/
-.github/
+# ============================================================
+# 说明：本仓库只提交源码、配置、OpenVINO IR 权重与相机 SDK。
+# 编译产物、运行日志、录制数据、训练素材一律忽略。
+# 行尾与二进制策略见 .gitattributes。
+# ============================================================
+
+# ---------------- 构建产物 ----------------
+# 不锚定根目录，兼容各子目录单独 cmake / colcon 构建
 build/
-Camera/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+install/
+compile_commands.json
+*.o
+*.obj
+*.a
+*.d
+*.gcda
+*.gcno
+
+# ---------------- 运行日志与录制 ----------------
 logs/
-assets/img_with_q/
-records/
-records_auto_buff_big/
-records_new/
-imgs/
+log/
+MvSDKLog/
 MvSdkLog/
+records*/
+imgs/
 testvideos/
-watchdog.sh
-records_24/
-records_25/
-neo/
-autostart.sh
+Camera/
+result/
+*.log
 *.avi
+*.mp4
+*.mkv
+*.mov
+*.mcap
+*.bag
+*.bag.active
+*.db3
+*.pcd
+*.ply
+core
+core.*
+
+# ---------------- 模型权重 ----------------
+# 保留 OpenVINO IR：*.bin 与 *.xml 需成对提交
+*.onnx
+*.pt
+*.pth
+*.engine
+*.trt
+*.tflite
+# sentry_xbh 配置引用的运行权重，随仓库分发
+!/assets/best.onnx
+# 训练/标定过程产生的素材
+/assets/pictures/
+/assets/calib_check/
+/assets/img_with_q/
+/assets/demo/*
+!/assets/demo/demo.txt
+# assets 根目录只保留代码引用的固定素材
+/assets/*.jpg
+/assets/*.jpeg
+/assets/*.png
+/assets/*.bmp
+!/assets/standard_fanblade.jpg
+
+# ---------------- 训练与数据集 ----------------
+runs/
+datasets/
+weights/
+*.cache
+
+# ---------------- Python ----------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ---------------- 编辑器与本地工具 ----------------
+.vscode/
+.idea/
+.clangd/
+.ccls-cache/
+.history/
+.cache/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+# 本地 AI/IDE 会话数据（models.json 等仅本机使用）
+.codebuddy/
+
+# ---------------- 压缩包与临时文件 ----------------
+*.zip
+*.7z
+*.tar.gz
+*.tmp
+*.bak
+*.orig
+*.rej
+
+# ---------------- 本地敏感配置 ----------------
+.env
+.env.*
+!.env.example
+*.pem
+*.key

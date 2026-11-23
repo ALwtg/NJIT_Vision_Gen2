@@ -1,0 +1,46 @@
+# 统一行尾：工作区与索引均使用 LF（Windows 上也不转 CRLF）
+* text=auto eol=lf
+
+# 纯文本源码/配置显式声明
+*.c text
+*.cc text
+*.cpp text
+*.h text
+*.hh text
+*.hpp text
+*.cmake text
+CMakeLists.txt text
+*.sh text eol=lf
+*.py text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.json text eol=lf
+*.xml text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+
+# 二进制文件不做文本转换、不参与行级 diff
+*.bin binary
+*.so binary
+*.so.* binary
+*.a binary
+*.onnx binary
+*.pt binary
+*.pth binary
+*.engine binary
+*.avi binary
+*.mp4 binary
+*.mkv binary
+*.mov binary
+*.bag binary
+*.db3 binary
+*.mcap binary
+*.jpg binary
+*.jpeg binary
+*.png binary
+*.bmp binary
+*.pcd binary
+*.ply binary
+*.zip binary
+*.7z binary
+*.tar.gz binary

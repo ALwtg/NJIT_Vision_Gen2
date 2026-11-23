@@ -36,6 +36,7 @@ public:
     not_empty_condition_.notify_all();
   }
 
+  //从头部弹出元素，并在queue中删除这个元素
   void pop(T & value)
   {
     std::unique_lock<std::mutex> lock(mutex_);

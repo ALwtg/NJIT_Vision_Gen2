@@ -13,9 +13,9 @@ CBoard::CBoard(const std::string & config_path)
   can_(read_yaml(config_path), std::bind(&CBoard::callback, this, std::placeholders::_1))
 // 注意: callback的运行会早于Cboard构造函数的完成
 {
-  tools::logger()->info("[Cboard] Waiting for q...");
-  queue_.pop(data_ahead_);
-  queue_.pop(data_behind_);
+  tools::logger()->info("[Cboard] Waiting for queue_...");
+  queue_.pop(data_ahead_);//给data_ahead_一个初始值
+  queue_.pop(data_behind_);//给data_behind_一个初始值
   tools::logger()->info("[Cboard] Opened.");
 }
 
@@ -49,21 +49,22 @@ void CBoard::send(Command command) const
   can_frame frame;
   frame.can_id = send_canid_;
   frame.can_dlc = 8;
-
-  constexpr double RAD_TO_DEG = 57.29577951308232;
-  int16_t yaw_deg = static_cast<int16_t>(command.yaw * RAD_TO_DEG * 1e2);
-  int16_t pitch_deg = static_cast<int16_t>(command.pitch * RAD_TO_DEG * 1e2);
+  tools::logger()->info("yaw{} pitch{} degree2", command.yaw, command.pitch);
+  //constexpr double RAD_TO_DEG = 57.29577951308232;
+  //int16_t yaw_deg = static_cast<int16_t>(command.yaw * RAD_TO_DEG * 1e2);
+  //int16_t pitch_deg = static_cast<int16_t>(command.pitch * RAD_TO_DEG * 1e2);
 
   frame.data[0] = (command.control) ? 1 : 0;
+  //frame.data[0] = 0;
   frame.data[1] = (command.shoot) ? 1 : 0;
-  frame.data[2] = yaw_deg >> 8;//高八位
-  frame.data[3] = yaw_deg & 0xFF;
-  frame.data[4] = pitch_deg >> 8;
-  frame.data[5] = pitch_deg & 0xFF;
+  frame.data[2] = static_cast<int16_t>(command.yaw * 1e4) >> 8;//高八位
+  frame.data[3] = static_cast<int16_t>(command.yaw * 1e4) & 0xFF;
+  frame.data[4] = static_cast<int16_t>(command.pitch * 1e4) >> 8;
+  frame.data[5] = static_cast<int16_t>(command.pitch * 1e4) & 0xFF;
   frame.data[6] = (int16_t)(command.horizon_distance * 1e4) >> 8;
   frame.data[7] = (int16_t)(command.horizon_distance * 1e4);
 
-  tools::logger()->info("yaw{} pitch{} degree", yaw_deg, pitch_deg);
+  //tools::logger()->info("yaw{} pitch{} degree1", yaw_deg, pitch_deg);
   try {
     can_.write(&frame);
   } catch (const std::exception & e) {

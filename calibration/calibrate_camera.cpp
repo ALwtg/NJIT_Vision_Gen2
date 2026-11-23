@@ -33,10 +33,11 @@ void load(
   auto pattern_rows = yaml["pattern_rows"].as<int>();
   auto center_distance_mm = yaml["center_distance_mm"].as<double>();
   cv::Size pattern_size(pattern_cols, pattern_rows);
+  //cv::Size pattern_size = cv::Size(pattern_cols, pattern_rows); 
 
   for (int i = 1; true; i++) {
     // 读取图片
-    auto img_path = fmt::format("{}/{}.jpg", input_folder, i);
+    auto img_path = fmt::format("{}/{}.jpg", input_folder, i);//sprintf
     auto img = cv::imread(img_path);
     if (img.empty()) break;
 
@@ -45,7 +46,7 @@ void load(
 
     // 识别标定板
     std::vector<cv::Point2f> centers_2d;
-    auto success = cv::findCirclesGrid(img, pattern_size, centers_2d, cv::CALIB_CB_SYMMETRIC_GRID);
+    auto success = cv::findCirclesGrid(img, pattern_size, centers_2d, cv::CALIB_CB_SYMMETRIC_GRID);//centers_2d是输出参数
     
     fmt::print("Detected points: {}\n", centers_2d.size());
     fmt::print("Expected points: {}\n", pattern_size.area());
@@ -62,13 +63,14 @@ void load(
     if (!success) continue;
 
     // 记录所需的数据
-    img_points.emplace_back(centers_2d);
-    obj_points.emplace_back(centers_3d(pattern_size, center_distance_mm));
+    img_points.emplace_back(centers_2d);//原点在图像左上角,间隔为实际识别出来的坐标
+    obj_points.emplace_back(centers_3d(pattern_size, center_distance_mm));//世界中左上角第一个点为原点，(x,y,0)，间隔为center_distance_mm
   }
 }
 
 void print_yaml(const cv::Mat & camera_matrix, const cv::Mat & distort_coeffs, double error)
 {
+  //camera_matrix内参，distort_coeffs畸变系数，error重投影误差
   YAML::Emitter result;
   std::vector<double> camera_matrix_data(
     camera_matrix.begin<double>(), camera_matrix.end<double>());
@@ -76,7 +78,7 @@ void print_yaml(const cv::Mat & camera_matrix, const cv::Mat & distort_coeffs, d
     distort_coeffs.begin<double>(), distort_coeffs.end<double>());
 
   result << YAML::BeginMap;
-  result << YAML::Comment(fmt::format("重投影误差: {:.4f}px", error));
+  result << YAML::Comment(fmt::format("重投影误差: {:.4f}px", error));//写入注释
   result << YAML::Key << "camera_matrix";
   result << YAML::Value << YAML::Flow << camera_matrix_data;
   result << YAML::Key << "distort_coeffs";
@@ -95,14 +97,14 @@ int main(int argc, char * argv[])
     cli.printMessage();
     return 0;
   }
-  auto input_folder = cli.get<std::string>(0);
+  auto input_folder = cli.get<std::string>("@input-folder");
   auto config_path = cli.get<std::string>("config-path");
 
   // 从输入文件夹中加载标定所需的数据
   cv::Size img_size;
   std::vector<std::vector<cv::Point3f>> obj_points;
   std::vector<std::vector<cv::Point2f>> img_points;
-  load(input_folder, config_path, img_size, obj_points, img_points);
+  load(input_folder, config_path, img_size, obj_points, img_points);//识别标定板
 
   // 相机标定
   cv::Mat camera_matrix, distort_coeffs;

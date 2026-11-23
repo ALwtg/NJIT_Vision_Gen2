@@ -1,0 +1,42 @@
+1,硬件：工业相机（hikrobot 海康 / mindvision 迈德威视，需装对应 SDK）、C 板、9×6 对称圆点标定板（圆心间距 25mm）。
+
+2,CAN :
+sudo ip link set can0 down
+sudo ip link set can0 type can bitrate 1000000
+sudo ip link set can0 up
+#candump can0,100:7FF     # 确认 0x100 在持续发
+
+3,编译
+cd /home/lele/aaaaa_mine_NJIT_Vision_Gen2/NJIT_Vision_Gen2
+cmake -B build
+make -C build -j$(nproc)                                     # 全部
+# 或只编标定相关：
+#make -C build capture calibrate_camera calibrate_handeye calibrate_robotworld_handeye -j$(nproc)
+
+4，采集
+./build/capture -c=configs/calibration.yaml -o=assets/img_with_q
+#标定板尺寸pattern_cols: 9、pattern_rows: 6、center_distance_mm: 25
+#用遥控器/图传转动云台
+#停稳，等画面稳定
+#确认窗口里圆点被正确连成网格
+#按 s，终端会打印 [1] Saved in assets/img_with_q
+
+####机器人底盘、标定纸不能动
+
+5，内参标定
+./build/calibrate_camera -c=configs/calibration.yaml assets/img_with_q
+## 重投影误差: 0.3137px
+#camera_matrix: [1769.1098867928977, 0, 753.20005600120965, 0, 1765.5018991463278, 556.04932279289653, 0, 0, 1]
+#distort_coeffs: [-0.056851813395128209, 0.059137501622386152, -7.4393847273894711e-05, 0.0044539240960596357, 0]
+#覆盖到 configs/calibration.yaml和对应的兵种.yaml
+
+6，手眼标定
+./build/calibrate_handeye -c=configs/calibration.yaml assets/img_with_q
+# 把新的 R_camera2gimbal / t_camera2gimbal 抄回 兵种.yaml:104-105
+
+# 相机同理想情况的偏角: yaw-2.31 pitch-0.61 roll0.89 degree
+#R_camera2gimbal: [0.040080168819101258, -0.011311540702798063, 0.99913243822546427, -0.99907551545357942, 0.015104353610282173, 0.040248887229089612, -0.015546526576594912, -0.99982193792142027, -0.010695698315618563]
+#t_camera2gimbal: [0.1716412760429353, 0.012262365546680887, 0.051487759514458935]
+
+7. 检查标定结果
+python3 calibration/check_calibration.py -c configs/calibration.yaml assets/img_with_q

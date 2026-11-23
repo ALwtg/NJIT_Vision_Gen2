@@ -46,11 +46,13 @@ add_executable(hero src/hero.cpp)
 add_executable(sentry src/sentry.cpp)
 add_executable(sentry_debug src/sentry_debug.cpp)
 add_executable(sentry_multithread src/sentry_multithread.cpp)
+add_executable(sentry_xbh src/sentry_xbh.cpp)
 
 target_link_libraries(sentry ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim omniperception tools io)
 
 target_link_libraries(sentry_debug ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim omniperception tools io)
 target_link_libraries(sentry_multithread ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim omniperception tools io)
+target_link_libraries(sentry_xbh ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim omniperception tools io)
 
 target_link_libraries(gbl_test ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim auto_buff tools io)
 target_link_libraries(mpc_test ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim auto_buff tools io)

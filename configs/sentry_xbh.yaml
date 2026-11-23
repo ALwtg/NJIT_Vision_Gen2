@@ -1,0 +1,132 @@
+enemy_color: "blue"
+# 新模型不输出红蓝，识别到的装甲板统一按蓝方处理；
+# 该值同时被 Decider::armor_filter 使用，xbh_armor_color 需与其保持一致
+# enemy_color: "red"
+
+
+#####-----神经网络参数（全向感知沿用旧模型）-----#####
+yolo_name: yolov5
+classify_model: assets/tiny_resnet.onnx
+yolo11_model_path: assets/yolo11.xml
+yolov8_model_path: assets/yolov8.xml
+yolov5_model_path: assets/yolov5.xml
+device: CPU
+min_confidence: 0.8
+use_traditional: false
+
+#####-----XBH YOLO11-POSE（主相机自瞄）-----#####
+# 模型实测：input [1,3,544,736] float32 / output [1,56,8211]
+# head=Pose, nc=1, kpt_shape=[17,3]
+xbh_yolo11_model_path: assets/best.onnx
+xbh_input_width: 736
+xbh_input_height: 544
+xbh_class_num: 1
+xbh_kpt_num: 17
+xbh_kpt_values: 3
+# 装甲板四点关键点索引：左灯条上、左灯条下、右灯条上、右灯条下
+xbh_kpt_indices: [0, 1, 2, 3]
+xbh_score_threshold: 0.7
+xbh_nms_threshold: 0.3
+xbh_min_confidence: 0.0 # 0 表示不做额外置信度过滤（Decider 内部还有 0.85 的门限）
+xbh_armor_color: "blue" # 模型只有一种颜色，按敌方颜色填充
+xbh_armor_name: "sentry" # 模型不分编号，暂按哨兵处理（priority/robot 参数走 sentry 分支）
+xbh_big_armor_ratio: 3.4 # 实测小装甲板 ratio≈2.7~3.0（真值2.41），大装甲板≈4.1，取3.4避免误判
+xbh_debug: true # 主相机检测可视化（imshow "xbh detection"）
+
+#####-----ROI-----#####
+roi: 
+  x: 420
+  y: 50
+  width: 600
+  height: 600
+
+use_roi: false
+
+#####-----USB相机参数-----#####
+image_width: 640
+image_height: 360
+fov_h: 57.7 #87.7
+fov_v: 56.7 
+new_fov_h: 110 #67
+new_fov_v: 80
+usb_frame_rate: 30
+usb_exposure: 78 
+# usb_gamma: 50
+# usb_gain: 20
+# usb_brightness: -100
+# usb_contrast: 150
+# usb_saturation: 125
+usb_gamma: 50
+usb_gain: 30
+usb_brightness: 20
+usb_contrast: 120
+usb_saturation: 200
+
+#####-----工业相机参数-----#####
+camera_name: "hikrobot"
+exposure_ms: 0.8
+gain: 16.9
+vid_pid: "2bdf:0001"
+
+#####-----传统方法参数-----#####
+threshold: 150
+max_angle_error: 45 # degree
+min_lightbar_ratio: 1.5
+max_lightbar_ratio: 20
+min_lightbar_length: 8
+min_armor_ratio: 1
+max_armor_ratio: 5
+max_side_ratio: 1.5
+max_rectangular_error: 25 # degree
+min_confidence: 0.8
+
+#####-----cboard参数-----#####
+quaternion_canid: 0x0100
+bullet_speed_canid: 0x110
+send_canid: 0xff
+can_interface: "can0"
+
+#####-----tracker参数-----#####
+min_detect_count: 5
+max_temp_lost_count: 25
+outpost_max_temp_lost_count: 75
+
+#####-----aimer参数-----#####
+yaw_offset: -0.8 # degree -2.5
+pitch_offset: -1  # degree 2
+comming_angle: 60 # degree
+leaving_angle: 20 # degree
+# left_yaw_offset: -1
+# right_yaw_offset: -0.6
+decision_speed: 10 # rad/s
+high_speed_delay_time: 0.0 # s
+low_speed_delay_time: 0.0 # s
+
+#####-----shooter参数-----#####
+first_tolerance: 5 # 近距离射击容差，degree
+second_tolerance: 2 # 远距离射击容差，degree
+judge_distance: 3 #距离判断阈值
+auto_fire: true # 是否由自瞄控制射击
+
+#####-----gimbal参数-----#####
+com_port: "/dev/gimbal"
+yaw_kp: 0
+yaw_kd: 0
+pitch_kp: 0
+pitch_kd: 0
+
+#####-----decider参数-----#####
+mode: 1
+
+#####-----工业相机标定参数-----#####
+
+R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
+
+# 相机同理想情况的偏角: yaw-1.94 pitch-2.04 roll1.98 degree
+R_camera2gimbal: [0.032639696868023815, -0.036759753996829618, 0.99879095444164689, -0.99887312087976099, 0.033250167713093415, 0.033866129554135031, -0.03445487733674011, -0.99877081797234324, -0.035633054802619135]
+t_camera2gimbal: [0.14101717228340893, -0.0037588582686702578, 0.041448283463686619]
+
+
+# 重投影误差: 0.3137px
+camera_matrix: [1769.1098867928977, 0, 753.20005600120965, 0, 1765.5018991463278, 556.04932279289653, 0, 0, 1]
+distort_coeffs: [-0.056851813395128209, 0.059137501622386152, -7.4393847273894711e-05, 0.0044539240960596357, 0]

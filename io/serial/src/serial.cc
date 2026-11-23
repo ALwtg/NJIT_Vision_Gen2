@@ -111,6 +111,7 @@ size_t Serial::read(std::vector<uint8_t> & buffer, size_t size)
   return bytes_read;
 }
 
+//从串口读最多 size 个字节，把这些字节追加到传入的 buffer 字符串末尾，并返回实际读到的字节数
 size_t Serial::read(std::string & buffer, size_t size)
 {
   ScopedReadLock lock(this->pimpl_);
@@ -131,7 +132,7 @@ string Serial::read(size_t size)
 {
   std::string buffer;
   this->read(buffer, size);
-  return buffer;
+  return buffer;//返回从串口读到的字节组成的字符串
 }
 
 size_t Serial::readline(string & buffer, size_t size, string eol)
