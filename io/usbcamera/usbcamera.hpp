@@ -35,6 +35,8 @@ private:
   double image_width_, image_height_;
   int usb_gamma_, usb_gain_, usb_brightness_, usb_contrast_, usb_saturation_;
   bool quit_, ok_;
+  // 无相机/无帧时警告的限频时间戳，避免日志刷屏
+  std::chrono::steady_clock::time_point last_warn_time_{};
   std::thread capture_thread_;
   std::thread daemon_thread_;
   tools::ThreadSafeQueue<CameraData> queue_;

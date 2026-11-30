@@ -13,8 +13,8 @@ namespace auto_aim
 {
 // 独立于历史 YOLO 工厂的 yolo11-pose 检测器，直接读取 onnx（OpenVINO 推理）
 // 模型输出：4(xywh) + nc(类别) + kpt_num * kpt_values(关键点)
-// 当前模型：nc = 1，kpt_num = 17，kpt_values = 3(x, y, visibility)
-// 其中装甲板四点顺序为：左灯条上端点、左灯条下端点、右灯条上端点、右灯条下端点
+// 当前模型（4 点 1-pose）：nc = 1，kpt_num = 4，kpt_values = 3(x, y, visibility)
+// 其中装甲板四点顺序为：灯条左上角、灯条左下角、灯条右上角、灯条右下角
 class XbhYolo11Pose
 {
 public:
@@ -22,13 +22,19 @@ public:
 
   std::list<Armor> detect(const cv::Mat & bgr_img, int frame_count = -1);
 
+  // 调试可视化：画检测框 + 左上角状态文本 + 右上角帧率/耗时。
+  // 由主循环在算完 command 之后调用，保证文本是当前帧的数据（不再晚一帧）。
+  void draw_debug(
+    const cv::Mat & img, const std::list<Armor> & armors, const std::string & status,
+    const std::string & perf) const;
+
 private:
   ov::Core core_;
   ov::CompiledModel compiled_model_;
 
   std::string device_, model_path_;
   int input_w_ = 736, input_h_ = 544;
-  int class_num_ = 1, kpt_num_ = 17, kpt_values_ = 3;
+  int class_num_ = 1, kpt_num_ = 4, kpt_values_ = 3;
 
   float score_threshold_ = 0.7f;
   float nms_threshold_ = 0.3f;
@@ -37,10 +43,16 @@ private:
   // 模型不输出颜色 / 编号，先按固定值填充（后续可由分类器 / 灯条颜色统计拓展）
   Color armor_color_ = Color::blue;
   ArmorName armor_name_ = ArmorName::sentry;
-  double big_armor_ratio_ = 3.0;
+  // 本赛季只有一种装甲板尺寸，兜底值取不可达，统一判为 small
+  double big_armor_ratio_ = 100.0;
 
-  // 装甲板四点对应的关键点索引，顺序即：左灯条上、左灯条下、右灯条上、右灯条下
-  std::vector<int> kpt_indices_{0, 1, 2, 3};
+  // 装甲板四点对应的关键点索引
+  // 模型输出顺序：0 灯条左上、1 灯条左下、2 灯条右上、3 灯条右下
+  // 映射后顺序（Armor / Solver 要求）：左上、右上、右下、左下
+  std::vector<int> kpt_indices_{0, 2, 3, 1};
+
+  // 关键点可见度门限（仅当 kpt_values >= 3 时生效）
+  double min_kpt_visibility_ = 0.0;
 
   bool use_roi_ = false;
   cv::Rect roi_;
@@ -51,9 +63,6 @@ private:
   std::list<Armor> parse(
     const cv::Mat & output, double scale, int pad_x, int pad_y, const cv::Mat & raw_img,
     const cv::Mat & bgr_img, int frame_count);
-
-  void draw_detections(
-    const cv::Mat & img, const std::list<Armor> & armors, int frame_count) const;
 };
 
 }  // namespace auto_aim

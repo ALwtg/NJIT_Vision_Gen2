@@ -33,6 +33,9 @@ private:
   std::thread daemon_thread_;
   std::atomic<bool> daemon_quit_;
 
+  // 无相机/无帧时警告的限频时间戳，避免日志刷屏
+  std::chrono::steady_clock::time_point last_warn_time_{};
+
   void * handle_;
   std::thread capture_thread_;
   std::atomic<bool> capturing_;

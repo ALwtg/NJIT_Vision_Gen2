@@ -57,7 +57,13 @@ YOLOV5::YOLOV5(const std::string & config_path, bool debug)
 std::list<Armor> YOLOV5::detect(const cv::Mat & raw_img, int frame_count)
 {
   if (raw_img.empty()) {
-    tools::logger()->warn("Empty img!, camera drop!");
+    // 相机不可用时每帧都会走到这里，日志限频，避免刷屏
+    static auto last_warn_time = std::chrono::steady_clock::time_point{};
+    const auto now = std::chrono::steady_clock::now();
+    if (std::chrono::duration<double>(now - last_warn_time).count() > 2.0) {
+      tools::logger()->warn("Empty img!, camera drop!");
+      last_warn_time = now;
+    }
     return std::list<Armor>();
   }
 

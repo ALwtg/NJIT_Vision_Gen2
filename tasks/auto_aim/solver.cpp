@@ -9,9 +9,11 @@
 
 namespace auto_aim
 {
-constexpr double LIGHTBAR_LENGTH = 56e-3;     // m
-constexpr double BIG_ARMOR_WIDTH = 230e-3;    // m
-constexpr double SMALL_ARMOR_WIDTH = 135e-3;  // m
+constexpr double LIGHTBAR_LENGTH = 40e-3;  // m，单根灯条长度
+// 两灯条中心距（关键点位于灯条上下端点，物点 ±W/2 应与关键点位置一致）
+constexpr double SMALL_ARMOR_WIDTH = 125e-3;  // m
+// 本赛季只有一种装甲板尺寸，不再区分大小装甲板
+constexpr double BIG_ARMOR_WIDTH = SMALL_ARMOR_WIDTH;  // m
 
 const std::vector<cv::Point3f> BIG_ARMOR_POINTS{
   {0, BIG_ARMOR_WIDTH / 2, LIGHTBAR_LENGTH / 2},

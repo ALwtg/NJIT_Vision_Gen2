@@ -8,12 +8,17 @@
     预览窗口实时显示画面，按 p 保存当前帧到 assets/pictures（时间戳命名），
     按 q 或 ESC 退出。
 
+    加 --video 后切换为录像模式：按 p 开始录制（再按 p 停止并保存），
+    视频写入 assets/videos（时间戳命名，mp4），按 q 或 ESC 停止录制并退出。
+
 相机参数（曝光 / 增益 / vid_pid）直接写死在 CAMERA_CONFIG 中，不再读 configs/camera.yaml。
 
 用法：
     python3 train/get_picture.py
     python3 train/get_picture.py --out-dir /tmp/pics
     python3 train/get_picture.py --exposure 2.0 --gain 10.0
+    python3 train/get_picture.py --video
+    python3 train/get_picture.py --video --video-dir /tmp/videos
 """
 
 import argparse
@@ -32,7 +37,7 @@ import numpy as np
 # --------------------------------------------------------------------------- #
 CAMERA_CONFIG = {
     "camera_name": "hikrobot",  # 本脚本只支持海康 MVS SDK
-    "exposure_ms": 0.8,         # 曝光时间(ms) -> MV_CC_SetFloatValue("ExposureTime", us)
+    "exposure_ms": 30,         # 曝光时间(ms) -> MV_CC_SetFloatValue("ExposureTime", us)
     "gain": 16.9,               # 模拟增益 -> MV_CC_SetFloatValue("Gain", dB)
     "vid_pid": "2bdf:0001",     # 设备 PID/VID，仅用于校验是否连上了目标相机
 }
@@ -41,6 +46,7 @@ FRAME_RATE = 150  # 与 hikrobot.cpp 一致
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT_DIR = PROJECT_ROOT / "assets" / "pictures"
+DEFAULT_VIDEO_DIR = PROJECT_ROOT / "assets" / "videos"
 DEFAULT_SDK_LIB_DIR = Path("/opt/MVS/lib")
 
 MV_OK = 0
@@ -534,6 +540,64 @@ def save_picture(img: np.ndarray, out_dir: Path) -> Path:
     return path
 
 
+class VideoRecorder:
+    """把预览帧按原始分辨率 / 原始帧率顺序写入 mp4。"""
+
+    def __init__(self, video_dir: Path, fps: float):
+        self.video_dir = video_dir
+        self.fps = fps
+        self.path = None  # 录制中为当前 mp4 路径，否则为 None
+        self.writer = None
+        self.frame_count = 0
+        self.start_time = 0.0
+
+    @property
+    def recording(self) -> bool:
+        return self.writer is not None
+
+    @property
+    def elapsed(self) -> float:
+        return time.time() - self.start_time if self.recording else 0.0
+
+    def start(self, img: np.ndarray) -> Path:
+        """按 20261126_143012.mp4 形式创建文件，并写入首帧。"""
+        self.video_dir.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime())
+        path = self.video_dir / f"{stamp}.mp4"
+        index = 1
+        while path.exists():
+            path = self.video_dir / f"{stamp}_{index}.mp4"
+            index += 1
+
+        height, width = img.shape[:2]
+        writer = cv2.VideoWriter(
+            str(path), cv2.VideoWriter_fourcc(*"mp4v"), self.fps, (width, height)
+        )
+        if not writer.isOpened():
+            raise RuntimeError(f"无法创建视频文件: {path}")
+
+        self.path, self.writer = path, writer
+        self.frame_count, self.start_time = 0, time.time()
+        self.write(img)
+        return path
+
+    def write(self, img: np.ndarray) -> None:
+        if self.writer is None:
+            return
+        self.writer.write(img)
+        self.frame_count += 1
+
+    def stop(self):
+        """停止录制并返回 (路径, 帧数, 时长)；未在录制时返回 None。"""
+        if self.writer is None:
+            return None
+        writer, path, frames = self.writer, self.path, self.frame_count
+        duration = self.elapsed
+        self.writer = None
+        writer.release()
+        return path, frames, duration
+
+
 def to_display(img: np.ndarray, max_width: int = 1280) -> np.ndarray:
     """超过 max_width 时等比缩小，仅影响显示，不影响保存的原图。"""
     height, width = img.shape[:2]
@@ -547,7 +611,7 @@ def to_display(img: np.ndarray, max_width: int = 1280) -> np.ndarray:
 # 主流程
 # --------------------------------------------------------------------------- #
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Hikrobot 相机实时预览 + 按 p 存图")
+    parser = argparse.ArgumentParser(description="Hikrobot 相机实时预览 + 按 p 存图 / 录像")
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR, help="图片保存目录")
     parser.add_argument("--sdk-lib", type=Path, default=None, help="libMvCameraControl.so 路径（默认按架构自动定位）")
     parser.add_argument("--device-index", type=int, default=0, help="多相机时的设备索引")
@@ -556,6 +620,10 @@ def main() -> int:
     )
     parser.add_argument("--gain", type=float, default=CAMERA_CONFIG["gain"], help="增益值")
     parser.add_argument("--frame-rate", type=int, default=FRAME_RATE, help="采集帧率")
+    parser.add_argument("--video", action="store_true", help="录像模式：p 开始/停止录制")
+    parser.add_argument(
+        "--video-dir", type=Path, default=DEFAULT_VIDEO_DIR, help="视频保存目录（仅 --video 时生效）"
+    )
     args = parser.parse_args()
 
     out_dir = make_output_dir(args.out_dir)
@@ -565,10 +633,19 @@ def main() -> int:
         f"曝光={args.exposure}ms 增益={args.gain}"
     )
 
+    video_recorder = None
+    if args.video:
+        video_recorder = VideoRecorder(args.video_dir, float(args.frame_rate))
+        video_recorder.video_dir.mkdir(parents=True, exist_ok=True)
+        print(f"录像模式已启用，视频保存目录: {video_recorder.video_dir} (p: 开始/停止录制)")
+
     sdk_lib = args.sdk_lib if args.sdk_lib is not None else default_sdk_lib()
     camera = HikRobotCamera(args.exposure, args.gain, args.frame_rate, sdk_lib)
 
-    window = "Hikrobot Camera (p: save, q/ESC: quit)"
+    if video_recorder is None:
+        window = "Hikrobot Camera (p: save, q/ESC: quit)"
+    else:
+        window = "Hikrobot Camera (p: rec, q/ESC: quit)"
     fps, last_time, frames = 0.0, time.time(), 0
 
     try:
@@ -588,6 +665,9 @@ def main() -> int:
                 fps = frames / (now - last_time)
                 frames, last_time = 0, now
 
+            if video_recorder is not None:
+                video_recorder.write(img)
+
             display = to_display(img).copy()
             cv2.putText(
                 display,
@@ -598,14 +678,24 @@ def main() -> int:
                 (0, 255, 255),
                 2,
             )
+            if video_recorder is not None and video_recorder.recording:
+                hint, hint_color = "p: stop rec   q/ESC: quit", (0, 0, 255)
+                cv2.circle(display, (display.shape[1] - 30, 26), 12, (0, 0, 255), -1)
+                cv2.putText(
+                    display,
+                    f"REC {video_recorder.elapsed:.1f}s  {video_recorder.frame_count} frames",
+                    (10, 90),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.8,
+                    (0, 0, 255),
+                    2,
+                )
+            elif video_recorder is not None:
+                hint, hint_color = "p: start rec   q/ESC: quit", (0, 255, 0)
+            else:
+                hint, hint_color = "p: save   q/ESC: quit", (0, 255, 0)
             cv2.putText(
-                display,
-                "p: save   q/ESC: quit",
-                (10, 60),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.8,
-                (0, 255, 0),
-                2,
+                display, hint, (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.8, hint_color, 2
             )
             cv2.imshow(window, display)
 
@@ -613,17 +703,34 @@ def main() -> int:
             if key in (ord("q"), 27):
                 break
             if key == ord("p"):
-                try:
-                    path = save_picture(img, out_dir)
-                    print(f"已保存: {path}")
-                except Exception as exc:  # 保存失败不应中断预览
-                    print(f"保存失败: {exc}")
+                if video_recorder is None:
+                    try:
+                        path = save_picture(img, out_dir)
+                        print(f"已保存: {path}")
+                    except Exception as exc:  # 保存失败不应中断预览
+                        print(f"保存失败: {exc}")
+                elif video_recorder.recording:
+                    path, count, duration = video_recorder.stop()
+                    print(
+                        f"停止录制: {path} ({count} 帧, {duration:.1f}s, "
+                        f"{count / duration if duration > 0 else 0.0:.1f} fps)"
+                    )
+                else:
+                    try:
+                        path = video_recorder.start(img)
+                        print(f"开始录制: {path} ({img.shape[1]}x{img.shape[0]} @ {args.frame_rate}fps)")
+                    except Exception as exc:  # 录像失败不应中断预览
+                        video_recorder.writer = None
+                        print(f"开始录制失败: {exc}")
     except KeyboardInterrupt:
         print("\n用户中断")
     except (RuntimeError, FileNotFoundError) as exc:
         print(f"错误: {exc}", file=sys.stderr)
         return 1
     finally:
+        if video_recorder is not None and video_recorder.recording:
+            path, count, duration = video_recorder.stop()
+            print(f"已保存录像: {path} ({count} 帧, {duration:.1f}s)")
         camera.close()
         cv2.destroyAllWindows()
 

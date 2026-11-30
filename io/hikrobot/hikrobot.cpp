@@ -44,6 +44,20 @@ HikRobot::~HikRobot()
 
 void HikRobot::read(cv::Mat & img, std::chrono::steady_clock::time_point & timestamp)
 {
+  // 相机没打开或暂时没有新帧时，直接返回空图并警告，不阻塞主循环。
+  // 队列只有一个消费者（本函数），empty() 为 false 时随后的 pop() 不会等不到数据。
+  if (queue_.empty()) {
+    img = cv::Mat();
+    timestamp = std::chrono::steady_clock::now();
+
+    const auto now = std::chrono::steady_clock::now();
+    if (std::chrono::duration<double>(now - last_warn_time_).count() > 2.0) {
+      tools::logger()->warn("[HikRobot] no frame from camera, return empty image");
+      last_warn_time_ = now;
+    }
+    return;
+  }
+
   CameraData data;
   queue_.pop(data);
 

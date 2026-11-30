@@ -30,29 +30,26 @@ ArmorName to_armor_name(const std::string & name)
   return ArmorName::sentry;
 }
 
-// 将四点整理为 Solver 需要的顺序：左上、右上、右下、左下
-void sort_keypoints(std::vector<cv::Point2f> & keypoints)
+// 四点顺序固定为：左上、右上、右下、左下（与 Armor / Solver 一致）
+// 只做退化学检查，不再按坐标几何重排，避免破坏模型给出的点序语义
+bool valid_quad(const std::vector<cv::Point2f> & keypoints, const cv::Size & img_size)
 {
-  if (keypoints.size() != 4) return;
+  if (keypoints.size() != 4) return false;
 
-  std::sort(keypoints.begin(), keypoints.end(), [](const cv::Point2f & a, const cv::Point2f & b) {
-    return a.y < b.y;
-  });
+  constexpr double min_len = 1.0;  // px，短于此长度的边视为退化
+  for (const auto & pt : keypoints) {
+    if (!std::isfinite(pt.x) || !std::isfinite(pt.y)) return false;
+    if (pt.x < -img_size.width || pt.x > 2.0f * img_size.width) return false;
+    if (pt.y < -img_size.height || pt.y > 2.0f * img_size.height) return false;
+  }
 
-  std::vector<cv::Point2f> top_points = {keypoints[0], keypoints[1]};
-  std::vector<cv::Point2f> bottom_points = {keypoints[2], keypoints[3]};
+  const double width_left = cv::norm(keypoints[0] - keypoints[3]);    // 左灯条
+  const double width_right = cv::norm(keypoints[1] - keypoints[2]);   // 右灯条
+  const double height_top = cv::norm(keypoints[0] - keypoints[1]);    // 上边
+  const double height_bottom = cv::norm(keypoints[3] - keypoints[2]); // 下边
 
-  std::sort(top_points.begin(), top_points.end(), [](const cv::Point2f & a, const cv::Point2f & b) {
-    return a.x < b.x;
-  });
-  std::sort(
-    bottom_points.begin(), bottom_points.end(),
-    [](const cv::Point2f & a, const cv::Point2f & b) { return a.x < b.x; });
-
-  keypoints[0] = top_points[0];     // 左上
-  keypoints[1] = top_points[1];     // 右上
-  keypoints[2] = bottom_points[1];  // 右下
-  keypoints[3] = bottom_points[0];  // 左下
+  return std::min(width_left, width_right) > min_len &&
+         std::min(height_top, height_bottom) > min_len;
 }
 }  // namespace
 
@@ -79,6 +76,8 @@ XbhYolo11Pose::XbhYolo11Pose(const std::string & config_path, bool debug) : debu
   if (yaml["xbh_score_threshold"]) score_threshold_ = yaml["xbh_score_threshold"].as<float>();
   if (yaml["xbh_nms_threshold"]) nms_threshold_ = yaml["xbh_nms_threshold"].as<float>();
   if (yaml["xbh_big_armor_ratio"]) big_armor_ratio_ = yaml["xbh_big_armor_ratio"].as<double>();
+  if (yaml["xbh_kpt_visibility_threshold"])
+    min_kpt_visibility_ = yaml["xbh_kpt_visibility_threshold"].as<double>();
 
   min_confidence_ = 0.0;
   if (yaml["xbh_min_confidence"]) min_confidence_ = yaml["xbh_min_confidence"].as<double>();
@@ -135,16 +134,26 @@ XbhYolo11Pose::XbhYolo11Pose(const std::string & config_path, bool debug) : debu
   compiled_model_ = core_.compile_model(
     model, device_, ov::hint::performance_mode(ov::hint::PerformanceMode::LATENCY));
 
+  std::string kpt_idx_str;
+  for (const auto idx : kpt_indices_) kpt_idx_str += fmt::format("{} ", idx);
+
   tools::logger()->info(
-    "[xbh] yolo11-pose loaded: {} input {}x{} class_num {} kpt {}x{} color {} name {}",
-    model_path_, input_w_, input_h_, class_num_, kpt_num_, kpt_values_, COLORS[armor_color_],
-    ARMOR_NAMES[armor_name_]);
+    "[xbh] yolo11-pose loaded: {} input {}x{} class_num {} kpt {}x{} indices [{}] vis>= {:.2f} "
+    "color {} name {}",
+    model_path_, input_w_, input_h_, class_num_, kpt_num_, kpt_values_, kpt_idx_str,
+    min_kpt_visibility_, COLORS[armor_color_], ARMOR_NAMES[armor_name_]);
 }
 
 std::list<Armor> XbhYolo11Pose::detect(const cv::Mat & raw_img, int frame_count)
 {
   if (raw_img.empty()) {
-    tools::logger()->warn("[xbh] empty img, camera drop!");
+    // 相机不可用时每帧都会走到这里，日志限频，避免刷屏
+    static auto last_warn_time = std::chrono::steady_clock::time_point{};
+    const auto now = std::chrono::steady_clock::now();
+    if (std::chrono::duration<double>(now - last_warn_time).count() > 2.0) {
+      tools::logger()->warn("[xbh] empty img (camera not available), skip frame");
+      last_warn_time = now;
+    }
     return std::list<Armor>();
   }
 
@@ -184,9 +193,14 @@ std::list<Armor> XbhYolo11Pose::detect(const cv::Mat & raw_img, int frame_count)
 
   auto output_tensor = infer_request.get_output_tensor();
   auto output_shape = output_tensor.get_shape();
-  cv::Mat output(
-    static_cast<int>(output_shape[1]), static_cast<int>(output_shape[2]), CV_32F,
-    output_tensor.data());
+  if (output_shape.size() < 2) {
+    tools::logger()->warn("[xbh] unexpected output rank {}", output_shape.size());
+    return std::list<Armor>();
+  }
+  // 取最后两维，兼容 [1, channels, anchors] 与 [channels, anchors]
+  const int out_rows = static_cast<int>(output_shape[output_shape.size() - 2]);
+  const int out_cols = static_cast<int>(output_shape[output_shape.size() - 1]);
+  cv::Mat output(out_rows, out_cols, CV_32F, output_tensor.data());
 
   return parse(output, scale, pad_x, pad_y, raw_img, bgr_img, frame_count);
 }
@@ -195,11 +209,48 @@ std::list<Armor> XbhYolo11Pose::parse(
   const cv::Mat & output, double scale, int pad_x, int pad_y, const cv::Mat & raw_img,
   const cv::Mat & bgr_img, int frame_count)
 {
-  // 输出为 [4 + nc + kpt_num * kpt_values, anchors]，转成 [anchors, channels]
+  // 模型通道数：4(xywh) + nc + kpt_num * kpt_values（4 点 × 3 值 → 17）
+  const int expected_channels = 4 + class_num_ + kpt_num_ * kpt_values_;
+
+  // 统一成 [anchors, channels]，兼容 [1, channels, anchors] 与 [1, anchors, channels] 两种导出
   cv::Mat pred;
-  cv::transpose(output, pred);
+  if (output.cols == expected_channels && output.rows != expected_channels) {
+    pred = output;
+  } else if (output.rows == expected_channels && output.cols != expected_channels) {
+    cv::transpose(output, pred);
+  } else if (output.rows <= output.cols) {
+    // yaml 通道数与模型不一致时，按“较小维度是通道维”兜底
+    cv::transpose(output, pred);
+  } else {
+    pred = output;
+  }
 
   const int kpt_offset = 4 + class_num_;
+  const int kpt_channels = pred.cols - kpt_offset;
+  if (kpt_num_ <= 0 || kpt_channels <= 0 || kpt_channels % kpt_num_ != 0) {
+    tools::logger()->warn(
+      "[xbh] unexpected output shape [{}x{}], expected channels {} (nc {} kpt {}x{})", output.rows,
+      output.cols, expected_channels, class_num_, kpt_num_, kpt_values_);
+    return std::list<Armor>();
+  }
+
+  // 以模型实际通道数为准，避免 yaml 的 kpt_values 与模型不一致时越界/错位
+  const int kpt_values = kpt_channels / kpt_num_;
+  if (kpt_values != kpt_values_) {
+    static bool warned = false;
+    if (!warned) {
+      tools::logger()->warn(
+        "[xbh] kpt_values mismatch: yaml {} vs model {}, use model value", kpt_values_,
+        kpt_values);
+      warned = true;
+    }
+  }
+
+  const int kpt_count = static_cast<int>(kpt_indices_.size());
+  if (kpt_count != 4) {
+    tools::logger()->warn("[xbh] xbh_kpt_indices should have 4 elements, got {}", kpt_count);
+    return std::list<Armor>();
+  }
 
   std::vector<int> ids;
   std::vector<float> confidences;
@@ -226,24 +277,28 @@ std::list<Armor> XbhYolo11Pose::parse(
     const int height = static_cast<int>(bh / scale);
     if (width <= 0 || height <= 0) continue;
 
+    // 按 kpt_indices_ 固定映射为：左上、右上、右下、左下（不做几何重排）
     std::vector<cv::Point2f> keypoints;
     keypoints.reserve(4);
     bool valid = true;
     for (int i = 0; i < 4; ++i) {
-      const int idx =
-        (i < static_cast<int>(kpt_indices_.size())) ? kpt_indices_[i] : i;
+      const int idx = kpt_indices_[i];
       if (idx < 0 || idx >= kpt_num_) {
         valid = false;
         break;
       }
-      const float kx = row[kpt_offset + idx * kpt_values_ + 0];
-      const float ky = row[kpt_offset + idx * kpt_values_ + 1];
+      const float * kpt = row + kpt_offset + idx * kpt_values;
+      const float kx = kpt[0];
+      const float ky = kpt[1];
+      const float kv = (kpt_values >= 3) ? kpt[2] : 1.0f;
+      if (kv < static_cast<float>(min_kpt_visibility_)) {
+        valid = false;
+        break;
+      }
       keypoints.emplace_back(
         static_cast<float>((kx - pad_x) / scale), static_cast<float>((ky - pad_y) / scale));
     }
-    if (!valid || keypoints.size() != 4) continue;
-
-    sort_keypoints(keypoints);
+    if (!valid || !valid_quad(keypoints, bgr_img.size())) continue;
 
     ids.emplace_back(class_id);
     confidences.emplace_back(static_cast<float>(score));
@@ -278,16 +333,20 @@ std::list<Armor> XbhYolo11Pose::parse(
     return invalid_ratio || low_confidence;
   });
 
-  if (debug_) draw_detections(raw_img, armors, frame_count);
+  (void)frame_count;  // 绘制已移到主循环，帧号不再使用
 
   return armors;
 }
 
-void XbhYolo11Pose::draw_detections(
-  const cv::Mat & img, const std::list<Armor> & armors, int frame_count) const
+void XbhYolo11Pose::draw_debug(
+  const cv::Mat & img, const std::list<Armor> & armors, const std::string & status,
+  const std::string & perf) const
 {
+  if (!debug_ || img.empty()) return;
+
   auto detection = img.clone();
-  tools::draw_text(detection, fmt::format("[{}]", frame_count), {10, 30}, {255, 255, 255});
+  // 状态文本：紫色（BGR 255,0,255），绘制在第二行（font_scale=1.0 时行高约 30px）
+  tools::draw_text(detection, status, {10, 60}, {255, 0, 255});
 
   for (const auto & armor : armors) {
     auto info = fmt::format(
@@ -298,6 +357,14 @@ void XbhYolo11Pose::draw_detections(
   }
 
   if (use_roi_) cv::rectangle(detection, roi_, cv::Scalar(0, 255, 0), 2);
+
+  // 右上角：帧率与单帧耗时，按文本宽度右对齐
+  if (!perf.empty()) {
+    int baseline = 0;
+    const auto size = cv::getTextSize(perf, cv::FONT_HERSHEY_SIMPLEX, 1.0, 2, &baseline);
+    const auto origin = cv::Point(detection.cols - size.width - 10, 30);
+    tools::draw_text(detection, perf, origin, {0, 255, 255});
+  }
 
   cv::resize(detection, detection, {}, 0.5, 0.5);
   cv::imshow("xbh detection", detection);
