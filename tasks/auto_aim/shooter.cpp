@@ -27,10 +27,14 @@ bool Shooter::shoot(
   auto tolerance = std::sqrt(tools::square(target_x) + tools::square(target_y)) > judge_distance_
                      ? second_tolerance_
                      : first_tolerance_;
-  // tools::logger()->debug("d(command.yaw) is {:.4f}", std::abs(last_command_.yaw - command.yaw));
+  // yaw 差值必须先折回 [-pi, pi]：指令角与云台角都在 ±180° 附近时可能落在分界两侧，
+  // 直接相减会得到约 2π 的差值，导致 shoot 在机器人正后方方向永远无法置 1
+  const double d_cmd_yaw = tools::limit_rad(command.yaw - last_command_.yaw);
+  const double d_gimbal_yaw = tools::limit_rad(gimbal_pos[0] - last_command_.yaw);
+
   if (
-    std::abs(last_command_.yaw - command.yaw) < tolerance * 3 &&  //此时认为command突变不应该射击
-    std::abs(gimbal_pos[0] - last_command_.yaw) < tolerance &&    //应该减去上一次command的yaw值
+    std::abs(d_cmd_yaw) < tolerance * 3 &&                     //此时认为command突变不应该射击
+    std::abs(d_gimbal_yaw) < tolerance &&                      //应该减去上一次command的yaw值
     aimer.debug_aim_point.valid &&
     std::abs(gimbal_pos[1] - last_command_.pitch) < tolerance * 2) {
     last_command_ = command;
