@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "tasks/auto_aim/armor.hpp"
+#include "tasks/auto_aim/armor_color.hpp"
 
 namespace auto_aim
 {
@@ -40,9 +41,13 @@ private:
   float nms_threshold_ = 0.3f;
   double min_confidence_ = 0.85;
 
-  // 模型不输出颜色 / 编号，先按固定值填充（后续可由分类器 / 灯条颜色统计拓展）
+  // 模型不输出颜色 / 编号：颜色由传统视觉判色给出（见 armor_color.hpp），
+  // armor_color_ 仅在判色无法进行（框无效 / 无发光像素）时作为兜底
   Color armor_color_ = Color::blue;
   ArmorName armor_name_ = ArmorName::sentry;
+
+  // 传统视觉判色器：裁剪检测框，按红蓝通道差分打分取高分侧
+  ArmorColorClassifier color_classifier_;
   // 本赛季只有一种装甲板尺寸，兜底值取不可达，统一判为 small
   double big_armor_ratio_ = 100.0;
 

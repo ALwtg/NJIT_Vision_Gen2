@@ -1,6 +1,6 @@
 enemy_color: "blue"
-# 新模型不输出红蓝，识别到的装甲板统一按蓝方处理；
-# 该值同时被 Decider::armor_filter 使用，xbh_armor_color 需与其保持一致
+# 敌方装甲板颜色：Decider::armor_filter 按它过滤，颜色不符的装甲板（自家/队友）直接丢弃
+# 主相机装甲板颜色已由传统视觉判色给出，该值必须与实际敌方颜色一致，否则会全部被滤掉
 # enemy_color: "red"
 
 
@@ -32,8 +32,16 @@ xbh_kpt_visibility_threshold: 0.0
 xbh_score_threshold: 0.7
 xbh_nms_threshold: 0.3
 xbh_min_confidence: 0.0 # 0 表示不做额外置信度过滤（Decider 内部还有 0.85 的门限）
-xbh_armor_color: "blue" # 模型只有一种颜色，按敌方颜色填充
+xbh_armor_color: "blue" # 仅作判色兜底：判色框无效/无发光像素时才用该值（正常颜色由下方 xbh_color_* 传统视觉判色给出）
 xbh_armor_name: "sentry" # 模型不分编号，暂按哨兵处理（priority/robot 参数走 sentry 分支）
+
+#####-----装甲板传统视觉判色（裁剪检测框 + 红蓝通道差分打分）-----#####
+# 打分规则：blue += max(0, B - max(R,G))，red += max(0, R - max(B,G))，总分高的一侧即该装甲板颜色
+# 判色必然启用，无开关；以下 4 项仅影响哪些像素参与统计（均为可选键，缺省用下面这组默认值）
+xbh_color_min_brightness: 90 # 像素最大通道门限（0~255），低于该值视为暗背景，不参与打分
+xbh_color_min_saturation: 0.30 # 饱和度门限 (max-min)/max，表示颜色纯度，越纯的颜色该值越大，低于该值的像素不参与打分
+xbh_color_stride: 1 # 采样步长，1 表示逐像素；框很大时可设 2~3 降低耗时
+xbh_color_shrink: 1 # 检测框向内收缩的像素数，避免框边缘混入背景
 xbh_big_armor_ratio: 100.0 # 本赛季只有一种装甲板尺寸（灯条40mm/中心距125mm，真值 ratio≈3.13），统一判为 small
 xbh_debug: true # 主相机检测可视化（imshow "xbh detection"）
 

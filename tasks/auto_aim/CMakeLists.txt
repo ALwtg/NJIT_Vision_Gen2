@@ -8,6 +8,7 @@ add_subdirectory(planner/tinympc)
 
 add_library(auto_aim OBJECT 
     armor.cpp
+    armor_color.cpp
     classifier.cpp 
     detector.cpp
     solver.cpp

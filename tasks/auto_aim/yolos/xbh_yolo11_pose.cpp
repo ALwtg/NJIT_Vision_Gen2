@@ -82,7 +82,17 @@ XbhYolo11Pose::XbhYolo11Pose(const std::string & config_path, bool debug) : debu
   min_confidence_ = 0.0;
   if (yaml["xbh_min_confidence"]) min_confidence_ = yaml["xbh_min_confidence"].as<double>();
 
-  // 模型不输出红蓝与编号：颜色优先取 xbh_armor_color，否则沿用 enemy_color
+  // 传统视觉判色参数（可选，缺省沿用 ColorScoreConfig 的默认值）
+  ColorScoreConfig color_config;
+  if (yaml["xbh_color_min_brightness"])
+    color_config.min_brightness = yaml["xbh_color_min_brightness"].as<int>();
+  if (yaml["xbh_color_min_saturation"])
+    color_config.min_saturation = yaml["xbh_color_min_saturation"].as<double>();
+  if (yaml["xbh_color_stride"]) color_config.stride = yaml["xbh_color_stride"].as<int>();
+  if (yaml["xbh_color_shrink"]) color_config.shrink = yaml["xbh_color_shrink"].as<int>();
+  color_classifier_ = ArmorColorClassifier(color_config);
+
+  // 模型不输出红蓝与编号：armor_color_ 仅作判色兜底（判色由 xbh_color_* 参数控制）
   if (yaml["xbh_armor_color"])
     armor_color_ = to_color(yaml["xbh_armor_color"].as<std::string>());
   else if (yaml["enemy_color"])
@@ -139,9 +149,12 @@ XbhYolo11Pose::XbhYolo11Pose(const std::string & config_path, bool debug) : debu
 
   tools::logger()->info(
     "[xbh] yolo11-pose loaded: {} input {}x{} class_num {} kpt {}x{} indices [{}] vis>= {:.2f} "
-    "color {} name {}",
+    "color auto (fallback {}) name {} color_params(brightness>= {}, saturation>= {:.2f}, "
+    "stride {}, shrink {})",
     model_path_, input_w_, input_h_, class_num_, kpt_num_, kpt_values_, kpt_idx_str,
-    min_kpt_visibility_, COLORS[armor_color_], ARMOR_NAMES[armor_name_]);
+    min_kpt_visibility_, COLORS[armor_color_], ARMOR_NAMES[armor_name_],
+    color_classifier_.config().min_brightness, color_classifier_.config().min_saturation,
+    color_classifier_.config().stride, color_classifier_.config().shrink);
 }
 
 std::list<Armor> XbhYolo11Pose::detect(const cv::Mat & raw_img, int frame_count)
@@ -318,7 +331,9 @@ std::list<Armor> XbhYolo11Pose::parse(
     }
 
     auto & armor = armors.back();
-    armor.color = armor_color_;
+    // 颜色由传统视觉判色给出：裁剪检测框，按红蓝通道差分打分取高分侧
+    // 框无效 / 无发光像素时回退 yaml 的 xbh_armor_color
+    armor.color = color_classifier_.judge(bgr_img, armor.box, armor_color_);
     armor.name = armor_name_;
     armor.type = armor.ratio > big_armor_ratio_ ? ArmorType::big : ArmorType::small;
     armor.center_norm = cv::Point2f(
@@ -349,9 +364,16 @@ void XbhYolo11Pose::draw_debug(
   tools::draw_text(detection, status, {10, 60}, {255, 0, 255});
 
   for (const auto & armor : armors) {
+    // 判色框在（可能的）ROI 坐标系下，绘制时补偿回原图坐标，同时把红蓝得分打出来便于现场调参
+    cv::Rect score_box = armor.box;
+    if (use_roi_) {
+      score_box.x += static_cast<int>(offset_.x);
+      score_box.y += static_cast<int>(offset_.y);
+    }
+    const auto score = color_classifier_.score(img, score_box);
     auto info = fmt::format(
-      "{:.2f} {} {} {:.2f}", armor.confidence, ARMOR_NAMES[armor.name], ARMOR_TYPES[armor.type],
-      armor.ratio);
+      "{:.2f} {} {} {} {:.2f} B{:.0f} R{:.0f}", armor.confidence, COLORS[armor.color],
+      ARMOR_NAMES[armor.name], ARMOR_TYPES[armor.type], armor.ratio, score.blue, score.red);
     tools::draw_points(detection, armor.points, {0, 255, 0});
     tools::draw_text(detection, info, armor.center, {0, 255, 0});
   }
