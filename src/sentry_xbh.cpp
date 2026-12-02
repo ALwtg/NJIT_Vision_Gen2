@@ -2,11 +2,7 @@
 
 #include <chrono>
 #include <cmath>
-#include <filesystem>
-#include <fstream>
-#include <limits>
 #include <nlohmann/json.hpp>
-#include <numeric>
 #include <opencv2/opencv.hpp>
 #include <string>
 #include <thread>
@@ -34,7 +30,6 @@ using namespace std::chrono;
 
 const std::string keys =
   "{help h usage ? |                        | 输出命令行参数说明}"
-  "{trace          | logs/aim_trace.csv     | 逐帧诊断CSV路径（只观测，不复位/不改变控制），留空则关闭}"
   "{@config-path   | configs/sentry_xbh.yaml | 位置参数，yaml配置文件路径 }";
 
 int main(int argc, char * argv[])
@@ -85,36 +80,6 @@ int main(int argc, char * argv[])
   double loop_ms = 0.0;
   auto last_loop_time = std::chrono::steady_clock::now();
 
-  /// 逐帧诊断日志：只记录，不参与任何控制决策
-  /// 用于定位云台抖动来源（state 跳变 / control 跳变 / 指令角跳变 / EKF 抖动 / 观测角抖动）
-  std::ofstream trace;
-  long trace_frames = 0;
-  std::string trace_last_state = "lost";
-  const auto trace_start_time = std::chrono::steady_clock::now();
-  const auto nan = std::numeric_limits<double>::quiet_NaN();
-  {
-    const auto trace_path = cli.get<std::string>("trace");
-    if (!trace_path.empty()) {
-      std::error_code ec;
-      const auto parent = std::filesystem::path(trace_path).parent_path();
-      if (!parent.empty()) std::filesystem::create_directories(parent, ec);
-      trace.open(trace_path, std::ios::out | std::ios::trunc);
-      if (!trace) {
-        tools::logger()->warn("[trace] 无法写入 {}，逐帧诊断日志已关闭", trace_path);
-      } else {
-        trace << "t_ms,loop_ms,detect_ms,fps,state,state_chg,det_raw,det_in,"
-                 "control,shoot,yaw_cmd,pitch_cmd,yaw_gimbal,pitch_gimbal,d_yaw,d_pitch,"
-                 "aim_valid,aim_x,aim_y,aim_z,"
-                 "tgt_n,tgt_x,tgt_y,tgt_yaw,tgt_w,tgt_r,tgt_jumped,tgt_div,nif,"
-                 "obs_yaw_raw,obs_yaw_opt,obs_dist,obs_ratio,hold\n";
-        tools::logger()->info("[trace] 逐帧诊断日志 -> {}（--trace=\"\" 可关闭）", trace_path);
-      }
-    }
-  }
-  const auto wrap180 = [](double deg) {
-    return deg - 360.0 * std::floor((deg + 180.0) / 360.0);
-  };
-
   while (!exiter.exit()) {
     camera.read(img, timestamp);
     Eigen::Quaterniond q = xbh_cboard.imu_at(timestamp - 1ms);
@@ -162,7 +127,6 @@ int main(int argc, char * argv[])
     
     /// 识别不到（aimer/decider 返回 control=false，角度为 0）时：
     /// 角度沿用上一帧有效值，control 保持 false 交回下位机 —— 不再下发 0/0 导致云台自动回 0 点
-    bool hold_angle = false;
     if (command.control) {
       last_valid_yaw = command.yaw;
       last_valid_pitch = command.pitch;
@@ -170,7 +134,6 @@ int main(int argc, char * argv[])
     } else if (has_last_valid_angle) {
       command.yaw = last_valid_yaw;
       command.pitch = last_valid_pitch;
-      hold_angle = true;
     }
 
     /// 发射逻辑
@@ -198,77 +161,6 @@ int main(int argc, char * argv[])
     const std::string perf =
       fmt::format("FPS {:.1f} | detect {:.1f} ms | loop {:.1f} ms", fps, detect_ms, loop_ms);
 
-    /// 逐帧诊断日志：只观测，不改变控制行为
-    if (trace) {
-      const std::string state = tracker.state();
-      const bool state_chg = state != trace_last_state;
-      trace_last_state = state;
-
-      double tgt_x = nan, tgt_y = nan, tgt_yaw = nan, tgt_w = nan, tgt_r = nan;
-      int tgt_jumped = 0, tgt_div = 0, nif = 0;
-      if (!targets.empty()) {
-        auto & tgt = targets.front();
-        const Eigen::VectorXd x = tgt.ekf_x();
-        if (x.size() >= 9) {
-          tgt_x = x[0];
-          tgt_y = x[2];
-          tgt_yaw = x[6] * 57.3;
-          tgt_w = x[7];
-          tgt_r = x[8];
-        }
-        tgt_jumped = tgt.jumped ? 1 : 0;
-        tgt_div = tgt.diverged() ? 1 : 0;
-        nif = std::accumulate(
-          tgt.ekf().recent_nis_failures.begin(), tgt.ekf().recent_nis_failures.end(), 0);
-      }
-
-      // 观测量（solvePnP / optimize_yaw 输出）：仅 tracking 时 armors 一定已解算
-      double obs_yaw_raw = nan, obs_yaw_opt = nan, obs_dist = nan, obs_ratio = nan;
-      if (state == "tracking" && !armors.empty()) {
-        const auto & a = armors.front();
-        obs_yaw_raw = a.yaw_raw * 57.3;
-        obs_yaw_opt = a.ypr_in_world[0] * 57.3;
-        obs_dist = std::hypot(a.xyz_in_world[0], a.xyz_in_world[1]);
-        obs_ratio = a.ratio;
-      }
-
-      const auto & ap = aimer.debug_aim_point;
-      const bool aim_valid = ap.valid;
-      const double aim_x = aim_valid ? ap.xyza[0] : nan;
-      const double aim_y = aim_valid ? ap.xyza[1] : nan;
-      const double aim_z = aim_valid ? ap.xyza[2] : nan;
-
-      const double d_yaw = command.control ? wrap180(command.yaw * 57.3 - gimbal_deg[0]) : nan;
-      const double d_pitch = command.control ? command.pitch * 57.3 - gimbal_deg[1] : nan;
-      const double t_ms =
-        std::chrono::duration<double, std::milli>(now - trace_start_time).count();
-
-      trace << fmt::format(
-        "{:.1f},{:.2f},{:.2f},{:.2f},{},{},{},{},{},{},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},"
-        "{},{:.3f},{:.3f},{:.3f},{},{:.3f},{:.3f},{:.3f},{:.4f},{:.4f},{},{},{},"
-        "{:.3f},{:.3f},{:.3f},{:.3f},{}\n",
-        t_ms, loop_ms, detect_ms, fps, state, static_cast<int>(state_chg),
-        static_cast<int>(detections), static_cast<int>(armors.size()),
-        static_cast<int>(command.control), static_cast<int>(command.shoot), command.yaw * 57.3,
-        command.pitch * 57.3, gimbal_deg[0], gimbal_deg[1], d_yaw, d_pitch,
-        static_cast<int>(aim_valid), aim_x, aim_y, aim_z, static_cast<int>(targets.size()), tgt_x,
-        tgt_y, tgt_yaw, tgt_w, tgt_r, tgt_jumped, tgt_div, nif, obs_yaw_raw, obs_yaw_opt, obs_dist,
-        obs_ratio, static_cast<int>(hold_angle));
-
-      if (++trace_frames % 60 == 0) trace.flush();
-
-      // 1Hz 控制台摘要，方便现场直接看
-      static auto last_summary = std::chrono::steady_clock::time_point{};
-      if (std::chrono::duration<double>(now - last_summary).count() >= 1.0) {
-        last_summary = now;
-        tools::logger()->info(
-          "[trace] {} ctl={} cmd({:.2f},{:.2f}) gimbal({:.2f},{:.2f}) d({:.2f},{:.2f}) "
-          "tgt={} obs_yaw {:.2f}->{:.2f}",
-          state, static_cast<int>(command.control), command.yaw * 57.3, command.pitch * 57.3,
-          gimbal_deg[0], gimbal_deg[1], d_yaw, d_pitch, targets.size(), obs_yaw_raw, obs_yaw_opt);
-      }
-    }
-
     xbh_yolo.draw_debug(img, armors_vis, status, perf);
 
     xbh_cboard.send(command);
@@ -277,12 +169,6 @@ int main(int argc, char * argv[])
     // Eigen::Vector4d target_info = decider.get_target_info(armors, targets);
 
     // ros2.publish(target_info);
-  }
-
-  if (trace) {
-    trace.flush();
-    trace.close();
-    tools::logger()->info("[trace] 逐帧诊断日志已保存（{} 行）", trace_frames);
   }
 
   return 0;

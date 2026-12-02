@@ -183,7 +183,7 @@ std::list<Armor> XbhYolo11Pose::detect(const cv::Mat & raw_img, int frame_count)
     bgr_img = raw_img(roi);
   }
 
-  // letterbox：保持比例、居中填充（与 ultralytics 训练/验证一致）
+  // letterbox：保持比例、居中填充（与 ultralytics 训练/验证一致）把任意大小、任意长宽比的图片，缩放并居中放到一个固定大小的“画布”上，同时不改变图片原本的长宽比例，填充的部分用灰色（114,114,114）填充
   const double scale = std::min(
     static_cast<double>(input_w_) / bgr_img.cols, static_cast<double>(input_h_) / bgr_img.rows);
   int w = std::max(1, static_cast<int>(std::round(bgr_img.cols * scale)));
@@ -198,11 +198,11 @@ std::list<Armor> XbhYolo11Pose::detect(const cv::Mat & raw_img, int frame_count)
 
   ov::Tensor input_tensor(
     ov::element::u8, {1, static_cast<size_t>(input_h_), static_cast<size_t>(input_w_), 3},
-    input.data);
+    input.data);//生成张量 input.data是图像首地址
 
-  auto infer_request = compiled_model_.create_infer_request();
-  infer_request.set_input_tensor(input_tensor);
-  infer_request.infer();
+  auto infer_request = compiled_model_.create_infer_request();//一个推理请求对象
+  infer_request.set_input_tensor(input_tensor);//把输入张量设置到推理请求中
+  infer_request.infer();//执行推理
 
   auto output_tensor = infer_request.get_output_tensor();
   auto output_shape = output_tensor.get_shape();
@@ -222,10 +222,17 @@ std::list<Armor> XbhYolo11Pose::parse(
   const cv::Mat & output, double scale, int pad_x, int pad_y, const cv::Mat & raw_img,
   const cv::Mat & bgr_img, int frame_count)
 {
-  // 模型通道数：4(xywh) + nc + kpt_num * kpt_values（4 点 × 3 值 → 17）
-  const int expected_channels = 4 + class_num_ + kpt_num_ * kpt_values_;
+  // 入口约定：output 是 infer 输出的原始张量（CV_32F，未做任何拷贝），典型形状
+  // [1, 17, 14476] = 1 张图 / 17 通道 / 14476 个 anchor 预测量；
+  // 17 = 4(cx,cy,w,h) + nc(1 类) + kpt_num(4 点) * kpt_values(3 值 x,y,vis)。
+  // scale / pad_x / pad_y 来自 detect() 的 letterbox，本函数只负责把输出坐标还原回
+  // bgr_img 坐标系（ROI 模式下即 ROI 坐标系）；raw_img 仅用于计算 center_norm。
+  const int expected_channels = 4 + class_num_ + kpt_num_ * kpt_values_;  // 默认 4+1+4*3=17
 
-  // 统一成 [anchors, channels]，兼容 [1, channels, anchors] 与 [1, anchors, channels] 两种导出
+  // 维度对齐：统一成 [anchors, channels]，后面就能按“每行一个 anchor”遍历。
+  // 导出差异：[1,17,14476] 需转置成 [14476,17]；[1,14476,17] 已对齐，直接引用。
+  // 若两个维度都不等于 expected_channels（yaml 与模型不一致），按“较小维度是通道维”兜底，
+  // 真实通道数以随后算出的 kpt_channels 为准。
   cv::Mat pred;
   if (output.cols == expected_channels && output.rows != expected_channels) {
     pred = output;
@@ -238,8 +245,12 @@ std::list<Armor> XbhYolo11Pose::parse(
     pred = output;
   }
 
+  // 关键点区起始列：前 4 列是 cx,cy,w,h，紧跟 class_num_ 列类别分数 → 默认 4+1=5
   const int kpt_offset = 4 + class_num_;
+  // 关键点实际占用的通道数：默认 17-5=12，后续所有关键点寻址都基于它而非 yaml 的 kpt_values_
   const int kpt_channels = pred.cols - kpt_offset;
+  // 合法性校验：必须能被 kpt_num_(默认 4) 整除，否则每个关键点的 (x,y,vis) 三元组会错位，
+  // 读到的是相邻关键点的分量，解析出的四点会完全失真，此时直接返回空结果
   if (kpt_num_ <= 0 || kpt_channels <= 0 || kpt_channels % kpt_num_ != 0) {
     tools::logger()->warn(
       "[xbh] unexpected output shape [{}x{}], expected channels {} (nc {} kpt {}x{})", output.rows,
@@ -248,6 +259,7 @@ std::list<Armor> XbhYolo11Pose::parse(
   }
 
   // 以模型实际通道数为准，避免 yaml 的 kpt_values 与模型不一致时越界/错位
+  // （默认 12/4=3 → 每个关键点 (x, y, vis)；只有 2 值时视为无可见度，vis 恒为 1）
   const int kpt_values = kpt_channels / kpt_num_;
   if (kpt_values != kpt_values_) {
     static bool warned = false;
@@ -259,20 +271,27 @@ std::list<Armor> XbhYolo11Pose::parse(
     }
   }
 
+  // 四点映射表合法性：kpt_indices_ 长度必须为 4（默认 {0,2,3,1}，即模型输出顺序
+  // 灯条左上/左下/右上/右下 → Armor 要求的 左上、右上、右下、左下），否则四点无法构成装甲板
   const int kpt_count = static_cast<int>(kpt_indices_.size());
   if (kpt_count != 4) {
     tools::logger()->warn("[xbh] xbh_kpt_indices should have 4 elements, got {}", kpt_count);
     return std::list<Armor>();
   }
 
+  // 候选容器：NMS 需要把全部候选先收集齐再统一抑制，所以这里先平铺存，索引一一对应
   std::vector<int> ids;
   std::vector<float> confidences;
   std::vector<cv::Rect> boxes;
   std::vector<std::vector<cv::Point2f>> armors_key_points;
 
+  // 遍历所有预测框（anchor 行）：每行是一条预测，通道布局为
+  // [cx, cy, w, h | cls_0..cls_{nc-1} | kpt_0(x,y,vis) .. kpt_{kpt_num-1}(x,y,vis)]
+  // 坐标均处在 letterbox 之后的输入尺寸空间（默认 736x544）
   for (int r = 0; r < pred.rows; ++r) {
     const float * row = pred.ptr<float>(r);
 
+    // 类别分支：得分取类别分数最大值（nc=1 时即 row[4]），同时记录对应类别索引
     double score = 0.0;
     int class_id = 0;
     for (int c = 0; c < class_num_; ++c) {
@@ -281,14 +300,16 @@ std::list<Armor> XbhYolo11Pose::parse(
         class_id = c;
       }
     }
-    if (score < score_threshold_) continue;
+    if (score < score_threshold_) continue;  // 低分 anchor 提前丢弃，减少后续开销
 
+    // 框坐标反变换：先去 letterbox 中心填充 (pad_x, pad_y)，再除以缩放比 scale，
+    // 得到 bgr_img 坐标系下的 (left, top, width, height)；int 截断方向与既有行为一致
     const float cx = row[0], cy = row[1], bw = row[2], bh = row[3];
     const int left = static_cast<int>((cx - 0.5f * bw - pad_x) / scale);
     const int top = static_cast<int>((cy - 0.5f * bh - pad_y) / scale);
     const int width = static_cast<int>(bw / scale);
     const int height = static_cast<int>(bh / scale);
-    if (width <= 0 || height <= 0) continue;
+    if (width <= 0 || height <= 0) continue;  // 还原后退化（贴边/极小框），丢弃
 
     // 按 kpt_indices_ 固定映射为：左上、右上、右下、左下（不做几何重排）
     std::vector<cv::Point2f> keypoints;
@@ -296,32 +317,42 @@ std::list<Armor> XbhYolo11Pose::parse(
     bool valid = true;
     for (int i = 0; i < 4; ++i) {
       const int idx = kpt_indices_[i];
+      // 索引越界（yaml 的 xbh_kpt_indices 写错）→ 整框作废，避免越界读到相邻 anchor 的内存
       if (idx < 0 || idx >= kpt_num_) {
         valid = false;
         break;
       }
+      // 关键点寻址：行首 + 关键点区起点 kpt_offset + 第 idx 个关键点 * 每点通道数 kpt_values
       const float * kpt = row + kpt_offset + idx * kpt_values;
       const float kx = kpt[0];
       const float ky = kpt[1];
+      // 可见度：只有 kpt_values>=3 才带 vis 分量，否则视为恒可见（1.0）
       const float kv = (kpt_values >= 3) ? kpt[2] : 1.0f;
+      // 可见度低于门限 → 整框作废（默认门限 0，等于不启用）
       if (kv < static_cast<float>(min_kpt_visibility_)) {
         valid = false;
         break;
       }
+      // 关键点坐标同样做 padding 反变换 + 反缩放，落到与检测框相同的坐标系
       keypoints.emplace_back(
         static_cast<float>((kx - pad_x) / scale), static_cast<float>((ky - pad_y) / scale));
     }
+    // valid_quad 额外几何校验：四点重合 / 顺序错乱 / 面积过小 / 超出图像 都视为无效框
     if (!valid || !valid_quad(keypoints, bgr_img.size())) continue;
 
     ids.emplace_back(class_id);
     confidences.emplace_back(static_cast<float>(score));
     boxes.emplace_back(left, top, width, height);
     armors_key_points.emplace_back(std::move(keypoints));
-  }
+  }//装甲板遍历
 
+  // NMS：对 boxes 做贪心抑制，indices 为保留下来的候选下标
+  // （按置信度降序，指向上面四个平行容器）
+  // 模型只有 1 个类别，因此等价于全局单类 NMS；IoU 门限为 yaml 的 xbh_nms_threshold
   std::vector<int> indices;
   cv::dnn::NMSBoxes(boxes, confidences, score_threshold_, nms_threshold_, indices);
 
+  // 组装：逐个把候选下标包装成 Armor；ROI 模式下传入 offset_ 让框/点回到 raw_img 坐标
   std::list<Armor> armors;
   for (const auto & i : indices) {
     if (use_roi_) {
@@ -335,7 +366,10 @@ std::list<Armor> XbhYolo11Pose::parse(
     // 框无效 / 无发光像素时回退 yaml 的 xbh_armor_color
     armor.color = color_classifier_.judge(bgr_img, armor.box, armor_color_);
     armor.name = armor_name_;
+    // ratio 为四点重建出的宽高比：超过 big_armor_ratio_ 判大装甲板，否则小装甲板
+    // （本赛季阈值取不可达值，实际恒为 small）
     armor.type = armor.ratio > big_armor_ratio_ ? ArmorType::big : ArmorType::small;
+    // center_norm：用整幅原图尺寸归一化的中心点，供后续网络/可视化使用（与 ROI 无关）
     armor.center_norm = cv::Point2f(
       armor.center.x / static_cast<float>(raw_img.cols),
       armor.center.y / static_cast<float>(raw_img.rows));
