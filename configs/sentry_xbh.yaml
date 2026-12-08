@@ -73,7 +73,7 @@ usb_saturation: 200
 
 #####-----工业相机参数-----#####
 camera_name: "hikrobot"
-exposure_ms: 30
+exposure_ms: 25
 gain: 16.9
 vid_pid: "2bdf:0001"
 
@@ -83,6 +83,11 @@ bullet_speed_canid: 0x110
 send_canid: 0xff
 can_interface: "can0"
 
+#####-----弹速-----#####
+# 0  = 使用下位机 0x110 帧反馈的实时弹速（xbh_cboard.bullet_speed）
+# >0 = 忽略下位机反馈，强制使用该固定弹速（m/s）；电控未上报（发 0）或上报不准时用
+bullet_speed: 16
+
 #####-----tracker参数-----#####
 min_detect_count: 5
 max_temp_lost_count: 25
@@ -90,13 +95,13 @@ outpost_max_temp_lost_count: 75
 
 #####-----aimer参数-----#####
 # 单发射口：yaw_offset / pitch_offset 是唯一的瞄准偏置来源（aimer.cpp:115-116）
-yaw_offset: -0.8 # degree，正=瞄准点逆时针（向左）
-pitch_offset: -1  # degree，正=瞄准点抬高
-comming_angle: 60 # degree
-leaving_angle: 20 # degree
-decision_speed: 10 # rad/s
-high_speed_delay_time: 0.0 # s
-low_speed_delay_time: 0.0 # s
+yaw_offset: -4 # degree，增大向左转   0
+pitch_offset: 0 # degree，增大则抬高  -2
+comming_angle: 60 # degree  目标是小陀螺相关，目前没用
+leaving_angle: 20 # degree  目标是小陀螺相关，目前没用
+decision_speed: 10 # rad/s  目标是小陀螺相关，目前没用
+high_speed_delay_time: 0.0 # s  目标是小陀螺相关，目前没用
+low_speed_delay_time: 0.0 # s   目标是小陀螺相关，目前没用
 
 #####-----shooter参数-----#####
 first_tolerance: 5 # 近距离射击容差，degree

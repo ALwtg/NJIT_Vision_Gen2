@@ -24,6 +24,7 @@
 #include "tools/math_tools.hpp"
 #include "tools/plotter.hpp"
 #include "tools/recorder.hpp"
+#include "tools/yaml.hpp"
 
 using namespace std::chrono;
 
@@ -47,6 +48,11 @@ int main(int argc, char * argv[])
     return 0;
   }
   auto config_path = cli.get<std::string>(0);
+
+  /// 弹速：yaml 的 bullet_speed 为 0 时使用下位机 0x110 帧反馈的实时弹速，
+  /// 大于 0 时忽略反馈、强制使用该固定值（m/s）
+  auto yaml = tools::load(config_path);
+  const double fixed_bullet_speed = yaml["bullet_speed"] ? yaml["bullet_speed"].as<double>() : 0.0;
 
   // io::ROS2 ros2;
   io::XbhCBoard xbh_cboard(config_path);
@@ -116,6 +122,10 @@ int main(int argc, char * argv[])
     auto targets = tracker.track(armors, timestamp);
 
     // io::Command command{false, false, 0, 0};
+    /// 本帧生效的弹速：yaml 固定值优先，否则用下位机反馈
+    const double bullet_speed =
+      fixed_bullet_speed > 0 ? fixed_bullet_speed : xbh_cboard.bullet_speed;
+
     //#####################################################################################
     /// 全向感知逻辑（此处逻辑似乎有问题）##########################################################3
     if (tracker.state() == "lost")//如果目标丢失
@@ -124,7 +134,7 @@ int main(int argc, char * argv[])
     }
     else                          //如果发现目标
     {
-      command = aimer.aim(targets, timestamp, xbh_cboard.bullet_speed);//自瞄，计算云台瞄准角
+      command = aimer.aim(targets, timestamp, bullet_speed);//自瞄，计算云台瞄准角
     }
     //#####################################################################################
     
@@ -147,7 +157,7 @@ int main(int argc, char * argv[])
 
     /// 调试显示：在算完 command 之后绘制，文本与当前帧同源，不再晚一帧
     /// 左上角 target = aimer/decider 输出的目标角，gimbal = 四元数解算的云台角（degree）
-    /// det 前为过滤前检测数、后为送入 tracker 的数量；bs 为弹速反馈，state 为 tracker 状态
+    /// det 前为过滤前检测数、后为送入 tracker 的数量；bs 为本帧生效弹速，state 为 tracker 状态
     const auto now = std::chrono::steady_clock::now();
     const double raw_loop_ms =
       std::chrono::duration<double, std::milli>(now - last_loop_time).count();
@@ -161,9 +171,8 @@ int main(int argc, char * argv[])
       command.control ? fmt::format("yaw {:.2f} pitch {:.2f}", command.yaw * 57.3, command.pitch * 57.3)
                       : std::string("yaw -- pitch --");
     const std::string status = fmt::format(
-      "target {} | gimbal yaw {:.2f} pitch {:.2f} | det {}->{} | bs {:.1f} | {}",
-      target_deg, gimbal_deg[0], gimbal_deg[1], detections, armors.size(),
-      xbh_cboard.bullet_speed, tracker.state());
+      "target {} | gimbal yaw {:.2f} pitch {:.2f} | det {}->{} | bs {:.1f} | {}", target_deg,
+      gimbal_deg[0], gimbal_deg[1], detections, armors.size(), bullet_speed, tracker.state());
     const std::string perf =
       fmt::format("FPS {:.1f} | detect {:.1f} ms | loop {:.1f} ms", fps, detect_ms, loop_ms);
 
