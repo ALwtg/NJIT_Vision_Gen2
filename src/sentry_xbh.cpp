@@ -124,7 +124,7 @@ int main(int argc, char * argv[])
     }
     else                          //如果发现目标
     {
-      command = aimer.aim(targets, timestamp, xbh_cboard.bullet_speed, xbh_cboard.shoot_mode);//自瞄，计算云台瞄准角
+      command = aimer.aim(targets, timestamp, xbh_cboard.bullet_speed);//自瞄，计算云台瞄准角
     }
     //#####################################################################################
     
@@ -143,6 +143,7 @@ int main(int argc, char * argv[])
 
     /// 发射逻辑
     command.shoot = shooter.shoot(command, aimer, targets, gimbal_pos);
+    command.shoot = test;
 
     /// 调试显示：在算完 command 之后绘制，文本与当前帧同源，不再晚一帧
     /// 左上角 target = aimer/decider 输出的目标角，gimbal = 四元数解算的云台角（degree）

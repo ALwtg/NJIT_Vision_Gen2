@@ -29,7 +29,6 @@ int16_t encode_deg(double deg)
 XbhCBoard::XbhCBoard(const std::string & config_path)
 : bullet_speed(0),
   mode(Mode::idle),
-  shoot_mode(ShootMode::left_shoot),
   ft_angle(0),
   queue_(5000),
   can_(read_yaml(config_path), std::bind(&XbhCBoard::callback, this, std::placeholders::_1))
@@ -114,7 +113,7 @@ void XbhCBoard::callback(const can_frame & frame)
   else if (frame.can_id == bullet_speed_canid_) {
     bullet_speed = (int16_t)(frame.data[0] << 8 | frame.data[1]) / 1e2;
     mode = Mode(frame.data[2]);
-    shoot_mode = ShootMode(frame.data[3]);
+    // data[3] 原为 shoot_mode（哨兵双枪口选择），本车单发射口，视觉侧不再解析
     ft_angle = (int16_t)(frame.data[4] << 8 | frame.data[5]) / 1e4;
 
     // 限制日志输出频率为1Hz
@@ -123,14 +122,9 @@ void XbhCBoard::callback(const can_frame & frame)
 
     if (bullet_speed > 0 && tools::delta_time(now, last_log_time) >= 1.0) {
       const auto mode_index = static_cast<size_t>(mode);
-      const auto shoot_mode_index = static_cast<size_t>(shoot_mode);
       tools::logger()->info(
-        "[XbhCBoard] Bullet speed: {:.2f} m/s, Mode: {}, Shoot mode: {}, FT angle: {:.2f} rad",
-        bullet_speed,
-        mode_index < MODES.size() ? MODES[mode_index] : std::to_string(mode_index),
-        shoot_mode_index < SHOOT_MODES.size() ? SHOOT_MODES[shoot_mode_index]
-                                             : std::to_string(shoot_mode_index),
-        ft_angle);
+        "[XbhCBoard] Bullet speed: {:.2f} m/s, Mode: {}, FT angle: {:.2f} rad", bullet_speed,
+        mode_index < MODES.size() ? MODES[mode_index] : std::to_string(mode_index), ft_angle);
       last_log_time = now;
     }
   }

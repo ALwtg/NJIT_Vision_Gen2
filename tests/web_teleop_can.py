@@ -35,7 +35,8 @@ R_gimbal2world = MᵀQM 后取 Z-Y-X 欧拉角；本车 M = 单位阵，故与 I
 
     0x100  四元数：x,y,z,w 各 int16 大端 / 1e4，模长须在 1 ± 1e-2 内
     0x101  弹速/模式（可选，未收到则显示 —）：
-           d0..1 弹速 int16 /1e2，d2 mode，d3 shoot_mode，d4..5 ft_angle /1e4
+           d0..1 弹速 int16 /1e2，d2 mode，d4..5 ft_angle /1e4
+           （d3 为历史遗留字节：原哨兵双枪口 shoot_mode，视觉侧已不再解析，仅原样显示）
 
 ID 可用 --rx-quat-id / --rx-speed-id 改，收到其它 ID 的帧直接忽略。
 --rx-feedback-id 默认 0 表示不监听；仅当以后下位机新增反馈帧时才需要填。
@@ -166,13 +167,13 @@ def decode_quaternion_frame(data):
 
 
 def decode_bullet_speed_frame(data):
-    """0x101：弹速 int16/1e2，mode，shoot_mode，ft_angle int16/1e4"""
+    """0x101：弹速 int16/1e2，mode，d3（历史遗留字节），ft_angle int16/1e4"""
     if len(data) < 6:
         return None
     return {
         "speed": round(_s16_be(data[0], data[1]) / 100.0, 2),
         "mode": int(data[2]),
-        "shoot_mode": int(data[3]),
+        "d3": int(data[3]),
         "ft_angle": round(_s16_be(data[4], data[5]) / 1e4, 4),
         "t": time.monotonic(),
     }
@@ -1696,7 +1697,7 @@ button.active{border-color:var(--ok);color:var(--ok)}
         <span>四元数 w x y z</span><span id="t-quat">—</span>
         <span>四元数模长</span><span id="t-norm">—</span>
         <span>弹速</span><span id="t-bullet">—</span>
-        <span>mode / shoot_mode</span><span id="t-mode">—</span>
+        <span>mode / d3</span><span id="t-mode">—</span>
         <span>指令−实际 yaw</span><span id="t-dyaw">—</span>
         <span>指令−实际 pitch</span><span id="t-dpitch">—</span>
         <span>RX 帧率</span><span id="t-rate">—</span>
@@ -2038,7 +2039,7 @@ function updateTelemetry(t, s){
   q("t-quat").textContent   = qd ? [qd.w, qd.x, qd.y, qd.z].map(v => Number(v).toFixed(3)).join(" ") : "—";
   q("t-norm").textContent   = qd ? Number(qd.norm).toFixed(4) : "—";
   q("t-bullet").textContent = sp ? (nfmt(sp.speed, 2) + " m/s") : "—";
-  q("t-mode").textContent   = sp ? (sp.mode + " / " + sp.shoot_mode) : "—";
+  q("t-mode").textContent   = sp ? (sp.mode + " / " + sp.d3) : "—";
   q("t-dyaw").textContent   = (qd && s) ? (nfmt(s.yaw - qd.yaw, 2) + "°") : "—";
   q("t-dpitch").textContent = (qd && s) ? (nfmt(s.pitch - qd.pitch, 2) + "°") : "—";
   q("t-rate").textContent   = off ? "—"

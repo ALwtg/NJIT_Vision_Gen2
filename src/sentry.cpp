@@ -96,7 +96,7 @@ int main(int argc, char * argv[])
     }
     else                          //如果发现目标
     {
-      command = aimer.aim(targets, timestamp, cboard.bullet_speed, cboard.shoot_mode);//自瞄，计算云台瞄准角
+      command = aimer.aim(targets, timestamp, cboard.bullet_speed);//自瞄，计算云台瞄准角
     }
     //#####################################################################################
     

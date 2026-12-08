@@ -7,7 +7,6 @@ namespace io
 {
 CBoard::CBoard(const std::string & config_path)
 : mode(Mode::idle),
-  shoot_mode(ShootMode::left_shoot),
   bullet_speed(0),
   queue_(5000),
   can_(read_yaml(config_path), std::bind(&CBoard::callback, this, std::placeholders::_1))
@@ -93,7 +92,7 @@ void CBoard::callback(const can_frame & frame)
   else if (frame.can_id == bullet_speed_canid_) {
     bullet_speed = (int16_t)(frame.data[0] << 8 | frame.data[1]) / 1e2;
     mode = Mode(frame.data[2]);
-    shoot_mode = ShootMode(frame.data[3]);
+    // data[3] 原为 shoot_mode（哨兵双枪口选择），本车单发射口，视觉侧不再解析
     ft_angle = (int16_t)(frame.data[4] << 8 | frame.data[5]) / 1e4;
 
     // 限制日志输出频率为1Hz
@@ -102,8 +101,8 @@ void CBoard::callback(const can_frame & frame)
 
     if (bullet_speed > 0 && tools::delta_time(now, last_log_time) >= 1.0) {
       tools::logger()->info(
-        "[CBoard] Bullet speed: {:.2f} m/s, Mode: {}, Shoot mode: {}, FT angle: {:.2f} rad",
-        bullet_speed, MODES[mode], SHOOT_MODES[shoot_mode], ft_angle);
+        "[CBoard] Bullet speed: {:.2f} m/s, Mode: {}, FT angle: {:.2f} rad", bullet_speed,
+        MODES[mode], ft_angle);
       last_log_time = now;
     }
   }

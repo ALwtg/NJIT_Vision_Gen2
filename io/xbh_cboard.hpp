@@ -22,13 +22,12 @@ namespace io
 //   data[3..4] pitch int16 大端，单位 0.01 度
 //   data[5..7] vx / vy 各 12 位补码，单位 1/200 m/s（自瞄不控底盘，固定填 0）
 // 回传（0x100 四元数 / 0x110 弹速与模式）与 CBoard 保持一致，
-// 因此直接复用 io::Mode / io::ShootMode，便于 aimer 等模块共用。
+// 因此直接复用 io::Mode，便于 aimer 等模块共用。
 class XbhCBoard
 {
 public:
   double bullet_speed;
   Mode mode;
-  ShootMode shoot_mode;
   double ft_angle;  //无人机专有
 
   XbhCBoard(const std::string & config_path);

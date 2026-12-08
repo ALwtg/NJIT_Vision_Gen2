@@ -5,10 +5,8 @@ enemy_color: "blue"
 
 
 #####-----神经网络参数（全向感知沿用旧模型）-----#####
+# classify_model / yolo11_model_path / yolov8_model_path 已删除：本节点 yolo_name=yolov5，这三个键无任何代码读取
 yolo_name: yolov5
-classify_model: assets/tiny_resnet.onnx
-yolo11_model_path: assets/yolo11.xml
-yolov8_model_path: assets/yolov8.xml
 yolov5_model_path: assets/yolov5.xml
 device: CPU
 min_confidence: 0.8
@@ -80,17 +78,12 @@ exposure_ms: 30
 gain: 16.9
 vid_pid: "2bdf:0001"
 
-#####-----传统方法参数-----#####
-threshold: 150
-max_angle_error: 45 # degree
-min_lightbar_ratio: 1.5
-max_lightbar_ratio: 20
-min_lightbar_length: 8
-min_armor_ratio: 1
-max_armor_ratio: 5
-max_side_ratio: 1.5
-max_rectangular_error: 25 # degree
-min_confidence: 0.8
+#####-----yolov5 后处理阈值-----#####
+# 原「传统方法参数」块中以下 8 项已删除，全仓库无任何代码读取（传统检测器参数为硬编码）：
+# max_angle_error / min_lightbar_ratio / max_lightbar_ratio / min_lightbar_length /
+# min_armor_ratio / max_armor_ratio / max_side_ratio / max_rectangular_error
+# 该块内重复的 min_confidence 也已删除，统一使用上面「神经网络参数」中的那一份
+threshold: 150 # 二值化阈值（yolov5.cpp:20 读取）
 
 #####-----cboard参数-----#####
 quaternion_canid: 0x0100
@@ -104,12 +97,11 @@ max_temp_lost_count: 25
 outpost_max_temp_lost_count: 75
 
 #####-----aimer参数-----#####
-yaw_offset: -0.8 # degree -2.5
-pitch_offset: -1  # degree 2
+# 单发射口：yaw_offset / pitch_offset 是唯一的瞄准偏置来源（aimer.cpp:115-116）
+yaw_offset: -0.8 # degree，正=瞄准点逆时针（向左）
+pitch_offset: -1  # degree，正=瞄准点抬高
 comming_angle: 60 # degree
 leaving_angle: 20 # degree
-# left_yaw_offset: -1
-# right_yaw_offset: -0.6
 decision_speed: 10 # rad/s
 high_speed_delay_time: 0.0 # s
 low_speed_delay_time: 0.0 # s
@@ -119,13 +111,6 @@ first_tolerance: 5 # 近距离射击容差，degree
 second_tolerance: 2 # 远距离射击容差，degree
 judge_distance: 3 #距离判断阈值
 auto_fire: true # 是否由自瞄控制射击
-
-#####-----gimbal参数-----#####
-com_port: "/dev/gimbal"
-yaw_kp: 0
-yaw_kd: 00
-pitch_kp: 0
-pitch_kd: 0
 
 #####-----decider参数-----#####
 mode: 1

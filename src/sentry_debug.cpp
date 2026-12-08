@@ -183,7 +183,6 @@ int main(int argc, char * argv[])
     // 云台响应情况
     data["gimbal_yaw"] = gimbal_pos[0] * 57.3;
     data["gimbal_pitch"] = -gimbal_pos[1] * 57.3;
-    // data["shootmode"] = cboard.shoot_mode;
     if (command.control) {
       data["cmd_yaw"] = command.yaw * 57.3;
       data["cmd_pitch"] = command.pitch * 57.3;
