@@ -28,12 +28,16 @@
 
 using namespace std::chrono;
 
+//OMP_NUM_THREADS=4 taskset -c 0,2,4,6 ./build/sentry_xbh
+
 const std::string keys =
   "{help h usage ? |                        | 输出命令行参数说明}"
   "{@config-path   | configs/sentry_xbh.yaml | 位置参数，yaml配置文件路径 }";
 
 int main(int argc, char * argv[])
 {
+  // debug 窗口左下角按钮点击可在 0 / 1 之间切换该变量
+  static bool test = false;
   tools::Exiter exiter;
   tools::Plotter plotter;
   tools::Recorder recorder;
@@ -56,6 +60,7 @@ int main(int argc, char * argv[])
   auto_aim::YOLO yolo(config_path, false);
   // 主相机自瞄使用新的 yolo11-pose 模型
   auto_aim::XbhYolo11Pose xbh_yolo(config_path);
+  xbh_yolo.bind_debug_switch(&test);  // 按钮点击切换 test（仅 debug 窗口显示时生效）
   auto_aim::Solver solver(config_path);
   auto_aim::Tracker tracker(config_path, solver);
   auto_aim::Aimer aimer(config_path);

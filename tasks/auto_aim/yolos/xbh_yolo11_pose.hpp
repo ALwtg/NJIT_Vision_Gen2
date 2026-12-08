@@ -23,11 +23,15 @@ public:
 
   std::list<Armor> detect(const cv::Mat & bgr_img, int frame_count = -1);
 
-  // 调试可视化：画检测框 + 左上角状态文本 + 右上角帧率/耗时。
+  // 调试可视化：画检测框 + 左上角状态文本 + 右上角帧率/耗时 + 左下角可点击开关按钮。
   // 由主循环在算完 command 之后调用，保证文本是当前帧的数据（不再晚一帧）。
   void draw_debug(
     const cv::Mat & img, const std::list<Armor> & armors, const std::string & status,
-    const std::string & perf) const;
+    const std::string & perf);
+
+  // 绑定 debug 窗口按钮控制的开关变量：点击按钮在 0 / 1 之间切换该变量。
+  // 未绑定（nullptr）时按钮仍会绘制，但点击无效。
+  void bind_debug_switch(bool * flag);
 
 private:
   ov::Core core_;
@@ -64,6 +68,17 @@ private:
   cv::Point2f offset_{0.f, 0.f};
 
   bool debug_ = false;
+
+  // debug 窗口按钮：外部开关变量指针 + 按钮在显示图上的位置（缩放后坐标）
+  bool * debug_switch_ = nullptr;
+  cv::Rect debug_button_rect_;
+  bool debug_mouse_registered_ = false;
+
+  // 在缩放后的显示图上绘制按钮（绿=1，红=0）
+  void draw_debug_button(cv::Mat & display);
+
+  // 鼠标回调：仅在左键点中按钮时切换开关变量
+  static void on_debug_mouse(int event, int x, int y, int flags, void * userdata);
 
   std::list<Armor> parse(
     const cv::Mat & output, double scale, int pad_x, int pad_y, const cv::Mat & raw_img,

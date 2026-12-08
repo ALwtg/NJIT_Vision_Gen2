@@ -14,6 +14,9 @@ namespace auto_aim
 {
 namespace
 {
+// debug 可视化窗口名（imshow / setMouseCallback 共用）
+constexpr const char * kDebugWindow = "xbh detection";
+
 Color to_color(const std::string & name)
 {
   if (name == "red") return Color::red;
@@ -387,9 +390,11 @@ std::list<Armor> XbhYolo11Pose::parse(
   return armors;
 }
 
+void XbhYolo11Pose::bind_debug_switch(bool * flag) { debug_switch_ = flag; }
+
 void XbhYolo11Pose::draw_debug(
   const cv::Mat & img, const std::list<Armor> & armors, const std::string & status,
-  const std::string & perf) const
+  const std::string & perf)
 {
   if (!debug_ || img.empty()) return;
 
@@ -423,8 +428,45 @@ void XbhYolo11Pose::draw_debug(
   }
 
   cv::resize(detection, detection, {}, 0.5, 0.5);
-  cv::imshow("xbh detection", detection);
+
+  // 按钮画在缩放后的显示图上，鼠标回调拿到的坐标与之一致，无需再做缩放换算
+  draw_debug_button(detection);
+
+  cv::imshow(kDebugWindow, detection);
+
+  // 窗口在 imshow 之后才存在，首次绘制时注册一次鼠标回调即可
+  if (!debug_mouse_registered_) {
+    cv::setMouseCallback(kDebugWindow, on_debug_mouse, this);
+    debug_mouse_registered_ = true;
+  }
+
   cv::waitKey(1);
+}
+
+void XbhYolo11Pose::draw_debug_button(cv::Mat & display)
+{
+  const int w = 150, h = 38, margin = 10;
+  debug_button_rect_ = cv::Rect(margin, display.rows - h - margin, w, h);
+
+  // 绿 = 开关为 1，红 = 开关为 0；未绑定变量时按 0 显示，点击无效
+  const bool on = debug_switch_ != nullptr && *debug_switch_;
+  const cv::Scalar color = on ? cv::Scalar(0, 200, 0) : cv::Scalar(0, 0, 200);
+  cv::rectangle(display, debug_button_rect_, color, -1);
+  cv::rectangle(display, debug_button_rect_, cv::Scalar(255, 255, 255), 1);
+  tools::draw_text(
+    display, on ? "test: 1" : "test: 0", debug_button_rect_.tl() + cv::Point(12, 26),
+    {255, 255, 255}, 0.7, 2);
+}
+
+void XbhYolo11Pose::on_debug_mouse(int event, int x, int y, int, void * userdata)
+{
+  if (event != cv::EVENT_LBUTTONDOWN) return;
+
+  auto * self = static_cast<XbhYolo11Pose *>(userdata);
+  if (self == nullptr || self->debug_switch_ == nullptr) return;
+  if (!self->debug_button_rect_.contains(cv::Point(x, y))) return;
+
+  *self->debug_switch_ = !*self->debug_switch_;
 }
 
 }  // namespace auto_aim

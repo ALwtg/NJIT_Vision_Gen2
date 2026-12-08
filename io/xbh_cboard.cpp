@@ -80,6 +80,7 @@ void XbhCBoard::send(Command command) const
 
   // 自瞄只控云台，vx / vy 固定为 0（d5..d7 保持 0）
   frame.data[0] = (command.control ? 0x01 : 0x00) | (command.shoot ? 0x02 : 0x00);
+  //frame.data[0] = (command.control ? 0x01 : 0x00) | (command.shoot ? 0x00: 0x00);
   frame.data[1] = (yaw_raw >> 8) & 0xFF;
   frame.data[2] = yaw_raw & 0xFF;
   frame.data[3] = (pitch_raw >> 8) & 0xFF;

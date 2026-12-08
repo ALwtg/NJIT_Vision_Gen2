@@ -43,6 +43,15 @@ ID 可用 --rx-quat-id / --rx-speed-id 改，收到其它 ID 的帧直接忽略�
 注意：IMU 的 yaw 零点等于上电瞬间的朝向，与网页指令 yaw 的零点不同，
 两者相减只反映跟踪趋势，不代表绝对偏差（pitch 同理，还多一个安装倾角）。
 
+落点参考线（弹道下坠标定）
+--------------------------
+* 画面中心叠加三根短横线（类似倍镜分划，无放大效果），**纯网页 canvas 叠加层**，
+  不画进视频帧，因此录像/截图里不会有
+* 每根线可调：上下位置（画面高度百分比，正数在中心下方）、长度（画面宽度百分比）、
+  粗细（屏幕像素）；缩放窗口时按 object-fit: contain 的实际显示区域换算，不会跑位
+* 网页可一键隐藏；参数改动实时生效，并写入 tests/web_teleop_reticle.json
+  （--reticle-file 可改路径，--no-reticle-save 关闭读写），下次启动自动恢复
+
 安全策略
 --------
 * 页面失焦 / 指针解锁 / 页面隐藏 / 收到急停 / 客户端断开
@@ -260,6 +269,10 @@ class Config(object):
         self.invert_yaw = args.invert_yaw
         self.invert_pitch = args.invert_pitch
 
+        # 落点参考线（网页 canvas 叠加，不烧进视频帧）
+        self.reticle_file = args.reticle_file
+        self.reticle_save = not args.no_reticle_save
+
 
 # --------------------------------------------------------------------------- #
 # 控制状态
@@ -392,6 +405,128 @@ class TeleopState(object):
                 "invert_yaw": self.invert_yaw,
                 "invert_pitch": self.invert_pitch,
             }
+
+
+# --------------------------------------------------------------------------- #
+# 落点参考线（网页 canvas 叠加层，不烧进视频帧）
+# --------------------------------------------------------------------------- #
+
+RETICLE_LINES = 3
+RETICLE_Y_RANGE = (-45.0, 45.0)      # 上下位置：画面高度百分比，正 = 中心下方
+RETICLE_LEN_RANGE = (2.0, 60.0)      # 线长：画面宽度百分比
+RETICLE_THICK_RANGE = (1.0, 20.0)    # 线粗：屏幕像素
+
+
+def default_reticle():
+    """默认三根横线：中心下方等距排布、越靠下越长，形似倍镜分划"""
+    return {
+        "enabled": True,
+        "lines": [
+            {"y": 3.0, "len": 10.0, "thick": 3.0},
+            {"y": 7.0, "len": 14.0, "thick": 3.0},
+            {"y": 11.0, "len": 18.0, "thick": 3.0},
+        ],
+    }
+
+
+def _num(value, default):
+    """宽松转 float，NaN / inf / 类型错误一律回退默认值"""
+    try:
+        val = float(value)
+    except (TypeError, ValueError):
+        return default
+    if math.isnan(val) or math.isinf(val):
+        return default
+    return val
+
+
+class ReticleState(object):
+    """三根落点参考线的参数：内存态 + JSON 持久化（改动即写盘）
+
+    网页每次拖动滑条都会 POST 一次，量很小（一个几百字节的 JSON），
+    前端已做去抖，直接重写文件即可，不必再搞延迟落盘。
+    """
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.lock = threading.Lock()
+        self.path = cfg.reticle_file or os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "web_teleop_reticle.json")
+        self.data = default_reticle()
+        self._load()
+
+    # -- 持久化 ---------------------------------------------------------- #
+    def _load(self):
+        if not self.cfg.reticle_save:
+            return
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+        except FileNotFoundError:
+            return
+        except Exception as e:
+            print("[reticle] 读取 %s 失败: %s" % (self.path, e))
+            return
+        self.data = self._sanitize(raw, self.data)
+        print("[reticle] 已恢复参考线参数 %s" % self.path)
+
+    def save(self):
+        if not self.cfg.reticle_save:
+            return
+        with self.lock:
+            payload = {"enabled": self.data["enabled"],
+                       "lines": [dict(line) for line in self.data["lines"]]}
+        tmp = self.path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, self.path)
+        except Exception as e:
+            print("[reticle] 写入 %s 失败: %s" % (self.path, e))
+
+    # -- 校验 ------------------------------------------------------------ #
+    @staticmethod
+    def _sanitize(raw, base):
+        """以 base 为底、用 raw 覆盖并限幅；非法字段丢弃，避免滑条乱跳"""
+        result = {"enabled": bool(base["enabled"]),
+                  "lines": [dict(line) for line in base["lines"]]}
+        if not isinstance(raw, dict):
+            return result
+        if raw.get("enabled") is not None:
+            result["enabled"] = bool(raw.get("enabled"))
+
+        lines = raw.get("lines")
+        if isinstance(lines, list):
+            for i, item in enumerate(lines[:RETICLE_LINES]):
+                if not isinstance(item, dict):
+                    continue
+                line = result["lines"][i]
+                line["y"] = round(clamp(_num(item.get("y"), line["y"]),
+                                        *RETICLE_Y_RANGE), 2)
+                line["len"] = round(clamp(_num(item.get("len"), line["len"]),
+                                          *RETICLE_LEN_RANGE), 2)
+                line["thick"] = round(clamp(_num(item.get("thick"), line["thick"]),
+                                            *RETICLE_THICK_RANGE), 1)
+        return result
+
+    # -- 对外 ------------------------------------------------------------ #
+    def snapshot(self):
+        with self.lock:
+            return {
+                "enabled": bool(self.data["enabled"]),
+                "lines": [dict(line) for line in self.data["lines"]],
+                "file": os.path.basename(self.path),
+                "saved": bool(self.cfg.reticle_save),
+            }
+
+    def update(self, payload):
+        """网页下发参数；payload 带 reset=true 时先回到默认再覆盖"""
+        reset = bool(payload.get("reset")) if isinstance(payload, dict) else False
+        with self.lock:
+            base = default_reticle() if reset else self.data
+            self.data = self._sanitize(payload, base)
+        self.save()
+        return self.snapshot()
 
 
 # --------------------------------------------------------------------------- #
@@ -1417,6 +1552,14 @@ overflow:hidden;display:flex;align-items:center;justify-content:center;min-heigh
 .stage.locked{cursor:none;border-color:var(--ok);box-shadow:0 0 0 1px var(--ok) inset}
 .stage img{display:block;width:100%;height:auto;max-height:calc(100vh - 170px);object-fit:contain;background:#000;
 user-select:none;-webkit-user-drag:none;pointer-events:auto}
+.reticle{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.retline{margin-top:8px;padding-top:6px;border-top:1px dashed var(--line)}
+.retline:first-child{margin-top:4px;padding-top:0;border-top:0}
+.retline b{font-size:11px;color:var(--dim);font-weight:600;letter-spacing:.4px}
+.rl{display:grid;grid-template-columns:34px 1fr 42px;align-items:center;gap:6px;margin:3px 0}
+.rl span{font-size:11px;color:var(--dim)}
+.rl span.rv{text-align:right;color:var(--fg);font-variant-numeric:tabular-nums}
+.rl input[type=range]{height:14px}
 .hint{position:absolute;left:10px;bottom:10px;right:10px;font-size:12px;color:#c9d1d9;
 background:#000a;padding:6px 10px;border-radius:6px;pointer-events:none;line-height:1.5}
 .panel{display:flex;flex-direction:column;gap:10px;min-width:0}
@@ -1458,6 +1601,7 @@ button.active{border-color:var(--ok);color:var(--ok)}
   <div class="left">
     <section class="stage" id="stage">
       <img id="stream" src="/stream.mjpg" alt="camera stream" draggable="false">
+      <canvas class="reticle" id="reticle"></canvas>
       <div class="hint" id="hint">点击画面：锁定鼠标 → 移动转动云台，左键开火，WASD 平移，Esc 解锁并停车</div>
     </section>
     <div class="card">
@@ -1512,6 +1656,20 @@ button.active{border-color:var(--ok);color:var(--ok)}
       <label class="row" for="gain"><span>增益</span><span id="gainv">—</span></label>
       <input id="gain" type="range" min="0" max="30" step="0.5" value="10">
       <div class="err" id="paramerr"></div>
+    </div>
+    <div class="card">
+      <h3>落点参考线 <span id="retfile" style="text-transform:none;font-weight:400"></span></h3>
+      <label class="row" for="reton" style="margin-top:2px">
+        <span>显示三根横线（不烧进视频）</span><input id="reton" type="checkbox" checked>
+      </label>
+      <div id="retctl"></div>
+      <div class="legend" style="margin-top:8px;line-height:1.6">
+        位置 = 画面高度百分比（正数在中心下方，负数为上方）；长度 = 画面宽度百分比；
+        粗细 = 屏幕像素。用于标定弹丸下坠的抛物线落点。
+      </div>
+      <div class="btns" style="margin-top:8px">
+        <button id="retreset">恢复默认</button>
+      </div>
     </div>
     <div class="card">
       <h3>操作</h3>
@@ -1935,6 +2093,9 @@ async function poll(){
     }
     q("paramerr").textContent = pr.error || "";
 
+    if (j.reticle && !retTouching) applyReticle(j.reticle);
+    else drawReticle();
+
     setPill(q("pill-can"), c.enabled
       ? ("CAN " + c.interface + " / 0x" + c.can_id.toString(16).toUpperCase() + (c.ready ? " OK" : " DOWN"))
       : "CAN OFF", c.enabled ? (c.ready ? "ok" : "bad") : "warn");
@@ -1947,6 +2108,159 @@ async function poll(){
   }
   setTimeout(poll, 200);
 }
+/* ================= 落点参考线（canvas 叠加层，不烧进视频帧） ================= */
+const retCanvas = q("reticle"), retCtl = q("retctl");
+const retData = {enabled: true, lines: [
+  {y: 3, len: 10, thick: 3},
+  {y: 7, len: 14, thick: 3},
+  {y: 11, len: 18, thick: 3}
+]};
+let retTouching = false, retTimer = null, retRelease = null;
+const retSliders = [];
+
+function retFmt(v, unit){
+  return unit === "px" ? String(Math.round(v)) : Number(v).toFixed(1);
+}
+
+(function buildReticleCtl(){
+  if (!retCtl) return;
+  for (let i = 0; i < 3; i++){
+    const block = document.createElement("div");
+    block.className = "retline";
+    const head = document.createElement("b");
+    head.textContent = "横线 " + (i + 1);
+    block.appendChild(head);
+
+    const mk = (key, label, min, max, step, unit) => {
+      const row = document.createElement("label");
+      row.className = "rl";
+      const name = document.createElement("span");
+      name.textContent = label;
+      const inp = document.createElement("input");
+      inp.type = "range"; inp.min = min; inp.max = max; inp.step = step;
+      const val = document.createElement("span");
+      val.className = "rv";
+      row.appendChild(name); row.appendChild(inp); row.appendChild(val);
+      inp.addEventListener("input", () => {
+        retTouching = true;
+        retData.lines[i][key] = parseFloat(inp.value);
+        val.textContent = retFmt(retData.lines[i][key], unit);
+        drawReticle();
+        pushReticle();
+      });
+      inp.addEventListener("change", () => {
+        // 松手后先等一次下发回包，避免轮询把滑条拉回上一个值
+        clearTimeout(retRelease);
+        retRelease = setTimeout(() => { retTouching = false; }, 300);
+      });
+      block.appendChild(row);
+      return {inp: inp, val: val, unit: unit};
+    };
+
+    retSliders.push({
+      y: mk("y", "位置", -45, 45, 0.1, "%"),
+      len: mk("len", "长度", 2, 60, 0.5, "%"),
+      thick: mk("thick", "粗细", 1, 20, 1, "px")
+    });
+    retCtl.appendChild(block);
+  }
+})();
+
+function retSyncCtl(){
+  retSliders.forEach((ctl, i) => {
+    const ln = retData.lines[i];
+    ctl.y.inp.value = ln.y;         ctl.y.val.textContent = retFmt(ln.y, "%");
+    ctl.len.inp.value = ln.len;     ctl.len.val.textContent = retFmt(ln.len, "%");
+    ctl.thick.inp.value = ln.thick; ctl.thick.val.textContent = retFmt(ln.thick, "px");
+  });
+}
+
+function applyReticle(rt){
+  if (!rt || !rt.lines) return;
+  retData.enabled = rt.enabled !== false;
+  for (let i = 0; i < retData.lines.length; i++){
+    const src = rt.lines[i] || {}, dst = retData.lines[i];
+    if (typeof src.y === "number") dst.y = src.y;
+    if (typeof src.len === "number") dst.len = src.len;
+    if (typeof src.thick === "number") dst.thick = src.thick;
+  }
+  q("reton").checked = retData.enabled;
+  if (rt.file) q("retfile").textContent = "（" + rt.file + (rt.saved === false ? "，未保存" : "") + "）";
+  retSyncCtl();
+  drawReticle();
+}
+
+function pushReticle(){
+  clearTimeout(retTimer);
+  retTimer = setTimeout(async () => {
+    try {
+      const r = await post("/api/reticle", {enabled: retData.enabled, lines: retData.lines});
+      const j = await r.json();
+      if (j.reticle && !retTouching) applyReticle(j.reticle);
+    } catch (err) {}
+  }, 150);
+}
+
+/* 显示区域几何：按 object-fit:contain 的实际成像框换算（图像居中） */
+function reticleBox(){
+  const box = retCanvas ? retCanvas.getBoundingClientRect() : stage.getBoundingClientRect();
+  const W = box.width || 1, H = box.height || 1;
+  const nw = stream.naturalWidth || 0, nh = stream.naturalHeight || 0;
+  let dw = W, dh = H;
+  if (nw > 0 && nh > 0){
+    const s = Math.min(W / nw, H / nh);
+    dw = nw * s; dh = nh * s;
+  }
+  return {W: W, H: H, dw: dw, dh: dh, cx: W / 2, cy: H / 2};
+}
+
+function drawReticle(){
+  if (!retCanvas) return;
+  const g = retCanvas.getContext("2d");
+  const dpr = window.devicePixelRatio || 1;
+  const geo = reticleBox();
+  const W = Math.max(1, Math.round(geo.W)), H = Math.max(1, Math.round(geo.H));
+  if (retCanvas.width !== Math.round(W * dpr) || retCanvas.height !== Math.round(H * dpr)){
+    retCanvas.width = Math.round(W * dpr);
+    retCanvas.height = Math.round(H * dpr);
+  }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  if (!retData.enabled) return;
+
+  g.lineCap = "butt";
+  retData.lines.forEach(ln => {
+    const y = geo.cy + (ln.y / 100) * geo.dh;
+    const half = Math.max(1.5, (ln.len / 100) * geo.dw / 2);
+    const th = Math.max(1, ln.thick);
+    // 先描黑边再描亮线：任何背景下都看得清
+    g.strokeStyle = "rgba(0,0,0,.7)"; g.lineWidth = th + 2;
+    g.beginPath(); g.moveTo(geo.cx - half, y); g.lineTo(geo.cx + half, y); g.stroke();
+    g.strokeStyle = "#37ffb0"; g.lineWidth = th;
+    g.beginPath(); g.moveTo(geo.cx - half, y); g.lineTo(geo.cx + half, y); g.stroke();
+  });
+}
+
+q("reton").addEventListener("change", e => {
+  retTouching = true;
+  retData.enabled = e.target.checked;
+  drawReticle();
+  pushReticle();
+  clearTimeout(retRelease);
+  retRelease = setTimeout(() => { retTouching = false; }, 300);
+});
+q("retreset").addEventListener("click", async () => {
+  try {
+    const r = await post("/api/reticle", {reset: true});
+    const j = await r.json();
+    if (j.reticle) applyReticle(j.reticle);
+  } catch (err) {}
+});
+window.addEventListener("resize", drawReticle);
+stream.addEventListener("load", drawReticle);
+retSyncCtl();
+setTimeout(drawReticle, 0);
+
 poll();
 
 document.querySelectorAll("[data-backend]").forEach(btn => {
@@ -2006,6 +2320,7 @@ class TeleopApp(object):
     def __init__(self, cfg):
         self.cfg = cfg
         self.state = TeleopState(cfg)
+        self.reticle = ReticleState(cfg)
         self.hub = FrameHub()
         self.can = CanSender(cfg, self.state)
         self.rx = CanReceiver(cfg)
@@ -2021,6 +2336,10 @@ class TeleopApp(object):
 
     def shutdown(self):
         print("[exit] 停止相机与 CAN ...")
+        try:
+            self.reticle.save()
+        except Exception:
+            pass
         try:
             self.camera.stop()
         except Exception:
@@ -2057,6 +2376,8 @@ class TeleopApp(object):
         else:
             print("[web] 回传: 0x%03X 四元数 / 0x%03X 弹速 / 0x%03X 反馈"
                   % (self.cfg.rx_quat_id, self.cfg.rx_speed_id, self.cfg.rx_feedback_id))
+        print("[web] 落点参考线: %s"
+              % (self.reticle.path if self.cfg.reticle_save else "不保存（--no-reticle-save）"))
         if self.cfg.no_can:
             print("[web] --no-can 已开启：仅打印 CAN 内容，不实际发送")
         print("[web] Ctrl+C 退出")
@@ -2075,6 +2396,7 @@ class TeleopApp(object):
             "can": self.can.status(),
             "telemetry": self.rx.snapshot(),
             "camera": dict(self.hub.info(), params=self.camera.params()),
+            "reticle": self.reticle.snapshot(),
             "config": {
                 "watchdog": self.cfg.watchdog,
                 "max_speed": self.cfg.max_speed,
@@ -2164,6 +2486,9 @@ class RequestHandler(BaseHTTPRequestHandler):
             payload = self._json_body()
             params = app.camera.set_params(payload.get("exposure_ms"), payload.get("gain"))
             self._send_json({"ok": True, "params": params})
+        elif path == "/api/reticle":
+            snap = app.reticle.update(self._json_body())
+            self._send_json({"ok": True, "reticle": snap})
         else:
             self._send_bytes(404, "text/plain; charset=utf-8", b"Not Found")
 
@@ -2252,6 +2577,12 @@ def parse_args(argv=None):
                      help="取消 yaw 反向（默认反向：鼠标右移对应 yaw 减小）")
     ctl.add_argument("--invert-pitch", action="store_true",
                      help="pitch 反向（鼠标下移对应 pitch 增大）")
+
+    ret = parser.add_argument_group("落点参考线")
+    ret.add_argument("--reticle-file", default="",
+                     help="参考线参数 JSON 路径（默认脚本同目录 web_teleop_reticle.json）")
+    ret.add_argument("--no-reticle-save", action="store_true",
+                     help="不读写参考线参数文件（参数仅当次运行有效）")
 
     return parser.parse_args(argv)
 
