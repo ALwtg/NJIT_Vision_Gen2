@@ -56,7 +56,8 @@ bool valid_quad(const std::vector<cv::Point2f> & keypoints, const cv::Size & img
 }
 }  // namespace
 
-XbhYolo11Pose::XbhYolo11Pose(const std::string & config_path, bool debug) : debug_(debug)
+XbhYolo11Pose::XbhYolo11Pose(const std::string & config_path, bool debug, XbhSource source)
+: debug_(debug)
 {
   auto yaml = YAML::LoadFile(config_path);
 
@@ -76,14 +77,14 @@ XbhYolo11Pose::XbhYolo11Pose(const std::string & config_path, bool debug) : debu
   if (yaml["xbh_kpt_values"]) kpt_values_ = yaml["xbh_kpt_values"].as<int>();
   if (yaml["xbh_kpt_indices"]) kpt_indices_ = yaml["xbh_kpt_indices"].as<std::vector<int>>();
 
-  if (yaml["xbh_score_threshold"]) score_threshold_ = yaml["xbh_score_threshold"].as<float>();
+  // 分数门限按实例来源区分：主相机 / USB 全向相机各一套，yaml 未提供时沿用成员初值 0.7
+  const std::string score_key =
+    (source == XbhSource::usb_camera) ? "usb_xbh_score_threshold" : "main_xbh_score_threshold";
+  if (yaml[score_key]) score_threshold_ = yaml[score_key].as<float>();
   if (yaml["xbh_nms_threshold"]) nms_threshold_ = yaml["xbh_nms_threshold"].as<float>();
   if (yaml["xbh_big_armor_ratio"]) big_armor_ratio_ = yaml["xbh_big_armor_ratio"].as<double>();
   if (yaml["xbh_kpt_visibility_threshold"])
     min_kpt_visibility_ = yaml["xbh_kpt_visibility_threshold"].as<double>();
-
-  min_confidence_ = 0.0;
-  if (yaml["xbh_min_confidence"]) min_confidence_ = yaml["xbh_min_confidence"].as<double>();
 
   // 传统视觉判色参数（可选，缺省沿用 ColorScoreConfig 的默认值）
   ColorScoreConfig color_config;
@@ -103,7 +104,9 @@ XbhYolo11Pose::XbhYolo11Pose(const std::string & config_path, bool debug) : debu
 
   if (yaml["xbh_armor_name"]) armor_name_ = to_armor_name(yaml["xbh_armor_name"].as<std::string>());
 
-  if (yaml["xbh_debug"]) debug_ = yaml["xbh_debug"].as<bool>();
+  // USB 全向感知实例不参与主相机的调试窗口，强制关闭
+  if (source != XbhSource::usb_camera && yaml["xbh_debug"])
+    debug_ = yaml["xbh_debug"].as<bool>();
 
   use_roi_ = false;
   if (yaml["use_roi"]) use_roi_ = yaml["use_roi"].as<bool>();
@@ -378,12 +381,10 @@ std::list<Armor> XbhYolo11Pose::parse(
       armor.center.y / static_cast<float>(raw_img.rows));
   }
 
-  // 过滤退化的四点（重合、比例异常）以及可选的最低置信度
-  armors.remove_if([&](const Armor & a) {
-    const bool invalid_ratio = !std::isfinite(a.ratio) || a.ratio <= 0.0;
-    const bool low_confidence = min_confidence_ > 0.0 && a.confidence < min_confidence_;
-    return invalid_ratio || low_confidence;
-  });
+  // 过滤退化的四点（重合、比例异常）；置信度门限统一由 score_threshold_ 与
+  // Decider::armor_filter 负责，这里不再做二次过滤
+  armors.remove_if(
+    [&](const Armor & a) { return !std::isfinite(a.ratio) || a.ratio <= 0.0; });
 
   (void)frame_count;  // 绘制已移到主循环，帧号不再使用
 

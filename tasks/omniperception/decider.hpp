@@ -13,6 +13,7 @@
 #include "tasks/auto_aim/armor.hpp"
 #include "tasks/auto_aim/target.hpp"
 #include "tasks/auto_aim/yolo.hpp"
+#include "tasks/auto_aim/yolos/xbh_yolo11_pose.hpp"
 
 namespace omniperception
 {
@@ -23,6 +24,11 @@ public:
   ///////////重载//////////////////
   io::Command decide(
   auto_aim::YOLO & yolo, const Eigen::Vector3d & gimbal_pos, io::USBCamera & usbcam1,
+  io::USBCamera & usbcam2, io::USBCamera & back_camera);
+
+  // USB 相机全向搜索：与主相机同一套 yolo11-pose 模型（XbhYolo11Pose）
+  io::Command decide(
+  auto_aim::XbhYolo11Pose & yolo, const Eigen::Vector3d & gimbal_pos, io::USBCamera & usbcam1,
   io::USBCamera & usbcam2, io::USBCamera & back_camera);
 
   io::Command decide_show(
@@ -52,6 +58,10 @@ public:
     std::list<auto_aim::Armor> & armors, const std::vector<int8_t> & auto_aim_target);
 
 private:
+  // decide() 的公共后半段：armors 已由调用方用各自模型检测完成
+  io::Command decide_with(
+    std::list<auto_aim::Armor> armors, io::USBCamera & cam, const Eigen::Vector3d & gimbal_pos);
+
   int img_width_;
   int img_height_;
   double fov_h_, new_fov_h_;
@@ -65,7 +75,6 @@ private:
 
 
   auto_aim::Color enemy_color_;
-  auto_aim::YOLO detector_;
   std::vector<auto_aim::ArmorName> invincible_armor_;  //无敌状态机器人编号,英雄为1，哨兵为6
 
   // 定义ArmorName到ArmorPriority的映射类型

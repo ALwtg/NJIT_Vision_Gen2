@@ -4,13 +4,11 @@ enemy_color: "blue"
 # enemy_color: "red"
 
 
-#####-----神经网络参数（全向感知沿用旧模型）-----#####
-# classify_model / yolo11_model_path / yolov8_model_path 已删除：本节点 yolo_name=yolov5，这三个键无任何代码读取
-yolo_name: yolov5
-yolov5_model_path: assets/yolov5.xml
+#####-----神经网络参数-----#####
+# 主相机自瞄与 USB 全向感知都使用下方 XBH YOLO11-POSE（assets/best.onnx），本节点不再构造历史
+# YOLO 工厂（yolov5 / yolov8 / yolo11），因此 yolo_name / classify_model / yolov5_model_path /
+# threshold / min_confidence / use_traditional 及传统方法参数均已移除
 device: CPU
-min_confidence: 0.8
-use_traditional: false
 
 #####-----XBH YOLO11-POSE（主相机自瞄）-----#####
 # 4 点 1-pose 模型：input [1,3,544,736] float32 / output [1,17,anchors]
@@ -27,9 +25,10 @@ xbh_kpt_values: 3
 xbh_kpt_indices: [0, 2, 3, 1]
 # 关键点可见度门限（visibility 低于该值的检测直接丢弃，0 表示不过滤）
 xbh_kpt_visibility_threshold: 0.0
-xbh_score_threshold: 0.7
+# 分数门限（真实门限）：低于该分数的 anchor 在 NMS 前就被丢弃，分主相机 / USB 全向两套
+main_xbh_score_threshold: 0.7 # 主相机自瞄实例
+usb_xbh_score_threshold: 0.7 # USB 全向感知实例
 xbh_nms_threshold: 0.3
-xbh_min_confidence: 0.0 # 0 表示不做额外置信度过滤（Decider 内部还有 0.85 的门限）
 xbh_armor_color: "blue" # 仅作判色兜底：判色框无效/无发光像素时才用该值（正常颜色由下方 xbh_color_* 传统视觉判色给出）
 xbh_armor_name: "sentry" # 模型不分编号，暂按哨兵处理（priority/robot 参数走 sentry 分支）
 
@@ -77,13 +76,6 @@ camera_name: "hikrobot"
 exposure_ms: 30
 gain: 16.9
 vid_pid: "2bdf:0001"
-
-#####-----yolov5 后处理阈值-----#####
-# 原「传统方法参数」块中以下 8 项已删除，全仓库无任何代码读取（传统检测器参数为硬编码）：
-# max_angle_error / min_lightbar_ratio / max_lightbar_ratio / min_lightbar_length /
-# min_armor_ratio / max_armor_ratio / max_side_ratio / max_rectangular_error
-# 该块内重复的 min_confidence 也已删除，统一使用上面「神经网络参数」中的那一份
-threshold: 150 # 二值化阈值（yolov5.cpp:20 读取）
 
 #####-----cboard参数-----#####
 quaternion_canid: 0x0100

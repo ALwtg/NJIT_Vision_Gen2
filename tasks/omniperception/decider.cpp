@@ -10,7 +10,7 @@
 
 namespace omniperception
 {
-Decider::Decider(const std::string & config_path) : detector_(config_path), count_(0)
+Decider::Decider(const std::string & config_path) : count_(0)
 {
   auto yaml = YAML::LoadFile(config_path);
   img_width_ = yaml["image_width"].as<double>();
@@ -29,27 +29,48 @@ io::Command Decider::decide(
   auto_aim::YOLO & yolo, const Eigen::Vector3d & gimbal_pos, io::USBCamera & usbcam1,
   io::USBCamera & usbcam2, io::USBCamera & usbcam3)
 {
-  Eigen::Vector2d delta_angle;
-  io::USBCamera * cams[] = {&usbcam1, &usbcam2, &usbcam3};
-
-  cv::Mat usb_img;
-  std::chrono::steady_clock::time_point timestamp;
   if (count_ < 0 || count_ > 2) {
     throw std::runtime_error("count_ out of valid range [0,2]");
-  } 
-  cams[count_]->read(usb_img, timestamp);  
+  }
+  io::USBCamera * cams[] = {&usbcam1, &usbcam2, &usbcam3};
+  cv::Mat usb_img;
+  std::chrono::steady_clock::time_point timestamp;
+  cams[count_]->read(usb_img, timestamp);
 
-  auto armors = yolo.detect(usb_img);
+  return decide_with(yolo.detect(usb_img), *cams[count_], gimbal_pos);
+}
+
+// USB 相机全向搜索：与主相机同一套 yolo11-pose 模型（XbhYolo11Pose）
+io::Command Decider::decide(
+  auto_aim::XbhYolo11Pose & yolo, const Eigen::Vector3d & gimbal_pos, io::USBCamera & usbcam1,
+  io::USBCamera & usbcam2, io::USBCamera & usbcam3)
+{
+  if (count_ < 0 || count_ > 2) {
+    throw std::runtime_error("count_ out of valid range [0,2]");
+  }
+  io::USBCamera * cams[] = {&usbcam1, &usbcam2, &usbcam3};
+  cv::Mat usb_img;
+  std::chrono::steady_clock::time_point timestamp;
+  cams[count_]->read(usb_img, timestamp);
+
+  return decide_with(yolo.detect(usb_img), *cams[count_], gimbal_pos);
+}
+
+// decide() 的公共后半段：armors 已由调用方用各自模型检测完成
+io::Command Decider::decide_with(
+  std::list<auto_aim::Armor> armors, io::USBCamera & cam, const Eigen::Vector3d & gimbal_pos)
+{
+  Eigen::Vector2d delta_angle;
   auto empty = armor_filter(armors);
   
   // ///debug///
   // cv::resize(usb_img, usb_img, {}, 0.5, 0.5);  // 显示时缩小图片尺寸
-  // cv::imshow(cams[count_]->device_name, usb_img);
+  // cv::imshow(cam.device_name, usb_img);
   // auto key = cv::waitKey(1);
 
   // 过滤条件2：目标数量异常（误识别通常会出现很多框）
   if (armors.size() > 2) {
-      tools::logger()->debug("[{}] Too many armors: {}, skip", cams[count_]->device_name, armors.size());
+      tools::logger()->debug("[{}] Too many armors: {}, skip", cam.device_name, armors.size());
       count_ = (count_ + 1) % 3;
       return io::Command{false, false, 0, 0};
   }
@@ -68,7 +89,7 @@ io::Command Decider::decide(
     // 未达到确认阈值，认为是误识别
     if (confirm_count_[count_] < CONFIRM_THRESHOLD) {
       tools::logger()->debug("[{}] Confirming target {}/{}: {}",
-          cams[count_]->device_name,
+          cam.device_name,
           confirm_count_[count_], CONFIRM_THRESHOLD,
           auto_aim::ARMOR_NAMES[current_name]);
       count_ = (count_ + 1) % 3;
@@ -76,10 +97,10 @@ io::Command Decider::decide(
     }
     
     
-    delta_angle = this->delta_angle(armors, cams[count_]->device_name);
+    delta_angle = this->delta_angle(armors, cam.device_name);
     // tools::logger()->info(
     //   "[{} camera] delta yaw:{:.2f},target pitch:{:.2f},armor number:{},armor name:{}",
-    //   cams[count_]->device_name, tools::limit_rad(gimbal_pos[0] + delta_angle[0] / 57.3)*57.3, delta_angle[1],
+    //   cam.device_name, tools::limit_rad(gimbal_pos[0] + delta_angle[0] / 57.3)*57.3, delta_angle[1],
     //   armors.size(), auto_aim::ARMOR_NAMES[armors.front().name]);
 
     count_ = (count_ + 1) % 3;

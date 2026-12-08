@@ -16,7 +16,6 @@
 #include "tasks/auto_aim/shooter.hpp"
 #include "tasks/auto_aim/solver.hpp"
 #include "tasks/auto_aim/tracker.hpp"
-#include "tasks/auto_aim/yolo.hpp"
 #include "tasks/auto_aim/yolos/xbh_yolo11_pose.hpp"
 #include "tasks/omniperception/decider.hpp"
 #include "tools/exiter.hpp"
@@ -56,8 +55,9 @@ int main(int argc, char * argv[])
   io::USBCamera usbcam1("video0", config_path);
   io::USBCamera usbcam2("video2", config_path);
 
-  // 全向感知沿用原有模型（yolo_name: yolov5）
-  auto_aim::YOLO yolo(config_path, false);
+  // 全向感知与主相机共用同一套 yolo11-pose 模型（assets/best.onnx）
+  // 来源标记 usb_camera 让它读取 usb_xbh_score_threshold，与主相机的 main_xbh_score_threshold 解耦
+  auto_aim::XbhYolo11Pose yolo_omni(config_path, false, auto_aim::XbhSource::usb_camera);
   // 主相机自瞄使用新的 yolo11-pose 模型
   auto_aim::XbhYolo11Pose xbh_yolo(config_path);
   xbh_yolo.bind_debug_switch(&test);  // 按钮点击切换 test（仅 debug 窗口显示时生效）
@@ -120,7 +120,7 @@ int main(int argc, char * argv[])
     /// 全向感知逻辑（此处逻辑似乎有问题）##########################################################3
     if (tracker.state() == "lost")//如果目标丢失
     {
-      command = decider.decide(yolo, gimbal_pos, usbcam1, usbcam2, back_camera); //全向感知轮训搜索目标
+      command = decider.decide(yolo_omni, gimbal_pos, usbcam1, usbcam2, back_camera); //全向感知轮训搜索目标
     }
     else                          //如果发现目标
     {

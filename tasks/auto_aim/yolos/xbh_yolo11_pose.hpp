@@ -12,6 +12,13 @@
 
 namespace auto_aim
 {
+// 检测器实例来源：决定读取哪一组分数门限（main_xbh_score_threshold / usb_xbh_score_threshold）
+enum class XbhSource
+{
+  main_camera,
+  usb_camera
+};
+
 // 独立于历史 YOLO 工厂的 yolo11-pose 检测器，直接读取 onnx（OpenVINO 推理）
 // 模型输出：4(xywh) + nc(类别) + kpt_num * kpt_values(关键点)
 // 当前模型（4 点 1-pose）：nc = 1，kpt_num = 4，kpt_values = 3(x, y, visibility)
@@ -19,7 +26,9 @@ namespace auto_aim
 class XbhYolo11Pose
 {
 public:
-  explicit XbhYolo11Pose(const std::string & config_path, bool debug = false);
+  explicit XbhYolo11Pose(
+    const std::string & config_path, bool debug = false,
+    XbhSource source = XbhSource::main_camera);
 
   std::list<Armor> detect(const cv::Mat & bgr_img, int frame_count = -1);
 
@@ -41,9 +50,8 @@ private:
   int input_w_ = 736, input_h_ = 544;
   int class_num_ = 1, kpt_num_ = 4, kpt_values_ = 3;
 
-  float score_threshold_ = 0.7f;
+  float score_threshold_ = 0.7f;  // 由 main_/usb_xbh_score_threshold 覆盖
   float nms_threshold_ = 0.3f;
-  double min_confidence_ = 0.85;
 
   // 模型不输出颜色 / 编号：颜色由传统视觉判色给出（见 armor_color.hpp），
   // armor_color_ 仅在判色无法进行（框无效 / 无发光像素）时作为兜底
