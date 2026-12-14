@@ -13,6 +13,10 @@ namespace io
 class USBCamera
 {
 public:
+  /// open_name 有两种含义：
+  ///   1) 角色名（left / right / back）：设备路径取自 yaml 的 usb_cameras.<角色>，
+  ///      由 train/bind_usb_cameras.py 标定写入，不再依赖 /dev/videoN 编号；
+  ///   2) 旧调用方式（video0 / video2 / video4 或绝对路径）：yaml 中没有对应角色时回退按该名字打开。
   USBCamera(const std::string & open_name, const std::string & config_path);
   ~USBCamera();
   cv::Mat read();
@@ -30,6 +34,10 @@ private:
   cv::VideoCapture cap_;
   cv::Mat img_;
   std::string open_name_;
+  // 实际打开的设备路径（yaml 绑定的 /dev/v4l/by-id|by-path 链接，或旧的 /dev/videoN）
+  std::string device_path_;
+  // true = 路径来自 yaml 的 usb_cameras.<角色>，device_name 直接用角色名
+  bool bound_;
   int usb_exposure_, usb_frame_rate_, sharpness_;
   int open_count_;
   double image_width_, image_height_;

@@ -71,10 +71,59 @@ usb_brightness: 20
 usb_contrast: 120
 usb_saturation: 200
 
+#####-----USB相机设备绑定-----#####
+# 由 train/bind_usb_cameras.py 标定后自动写入，程序按此路径打开相机，不再依赖 /dev/videoN 编号：
+#   相机有唯一序列号  -> 写 /dev/v4l/by-id/usb-<厂商>_<型号>_<序列号>-video-index0（与插哪个 USB 口无关）
+#   无序列号（同型号多台，本队三台 2ce3:c670 即属此类）-> 写 /dev/v4l/by-path/pci-...-video-index0
+#                                                     （与 USB 物理口绑定：插拔、重启、枚举顺序变化都不影响，
+#                                                      只有换插口才需要重跑一次标定程序）
+# 每个角色占一行；路径失效（相机没插）时该角色取不到帧、画面为灰/空，进程不会崩溃
+usb_cameras:
+  left: /dev/v4l/by-path/pci-0000:00:14.0-usb-0:1:1.0-video-index0
+  right: /dev/v4l/by-path/pci-0000:00:14.0-usb-0:3:1.0-video-index0
+  back: /dev/v4l/by-path/pci-0000:00:14.0-usb-0:2:1.0-video-index0
+
+#####-----每台USB相机参数覆盖（可选）-----#####
+# 三台朝向不同、光照不同时可单独覆盖上面的全局参数。
+# 不用手填：跑 python3 train/tune_cameras.py 滑条调好后按 s，会把每台最终值自动写到这里
+# （同时把工业相机的 exposure_ms / gain 写回下方顶层键）。
+# 未写的键一律使用上方全局值；写成空映射 {} 表示三台共用全局参数。
+usb_camera_params:
+  left:
+    image_width: 640
+    image_height: 360
+    usb_frame_rate: 30
+    usb_exposure: 163
+    usb_gamma: 36
+    usb_gain: 32
+    usb_brightness: 32
+    usb_contrast: 141
+    usb_saturation: 230
+  right:
+    image_width: 640
+    image_height: 360
+    usb_frame_rate: 30
+    usb_exposure: 396
+    usb_gamma: 30
+    usb_gain: 30
+    usb_brightness: -20
+    usb_contrast: 135
+    usb_saturation: 178
+  back:
+    image_width: 640
+    image_height: 360
+    usb_frame_rate: 30
+    usb_exposure: 396
+    usb_gamma: 45
+    usb_gain: 21
+    usb_brightness: -3
+    usb_contrast: 141
+    usb_saturation: 180
+
 #####-----工业相机参数-----#####
 camera_name: "hikrobot"
-exposure_ms: 25
-gain: 16.9
+exposure_ms: 17.4
+gain: 14.7
 vid_pid: "2bdf:0001"
 
 #####-----cboard参数-----#####
@@ -82,6 +131,13 @@ quaternion_canid: 0x0100
 bullet_speed_canid: 0x110
 send_canid: 0xff
 can_interface: "can0"
+
+#####-----自瞄帧下发方式-----#####
+# ros_publish（默认）= 8 字节帧发布到 aim_cmd_topic，由 can_command_node 与导航帧合并后唯一写 can0/0xFF
+# direct_can        = 旧行为，本进程直接写 can0/send_canid（总线上会有两个写者，仅调试回退用）
+# 前提：导航侧需设 can_enabled:=false，否则总线上仍是两个写者
+aim_can_mode: "ros_publish"
+aim_cmd_topic: "/aim_cmd"
 
 #####-----弹速-----#####
 # 0  = 使用下位机 0x110 帧反馈的实时弹速（xbh_cboard.bullet_speed）

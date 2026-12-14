@@ -57,9 +57,11 @@ int main(int argc, char * argv[])
   // io::ROS2 ros2;
   io::XbhCBoard xbh_cboard(config_path);
   io::Camera camera(config_path);
-  io::USBCamera back_camera("video4", config_path);
-  io::USBCamera usbcam1("video0", config_path);
-  io::USBCamera usbcam2("video2", config_path);
+  // 三个 USB 相机按角色打开，实际设备路径取自 sentry_xbh.yaml 的 usb_cameras.<角色>
+  // （由 train/bind_usb_cameras.py 标定写入，避免 /dev/videoN 编号漂移导致左右反接）
+  io::USBCamera back_camera("back", config_path);
+  io::USBCamera usbcam1("left", config_path);
+  io::USBCamera usbcam2("right", config_path);
 
   // 全向感知与主相机共用同一套 yolo11-pose 模型（assets/best.onnx）
   // 来源标记 usb_camera 让它读取 usb_xbh_score_threshold，与主相机的 main_xbh_score_threshold 解耦

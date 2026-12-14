@@ -10,18 +10,54 @@ using namespace std::chrono_literals;
 namespace io
 {
 USBCamera::USBCamera(const std::string & open_name, const std::string & config_path)
-: open_name_(open_name), quit_(false), ok_(false), queue_(1), open_count_(0)
+: open_name_(open_name), bound_(false), quit_(false), ok_(false), queue_(1), open_count_(0)
 {
   auto yaml = tools::load(config_path);
-  image_width_ = tools::read<double>(yaml, "image_width");
-  image_height_ = tools::read<double>(yaml, "image_height");
-  usb_exposure_ = tools::read<double>(yaml, "usb_exposure");
-  usb_frame_rate_ = tools::read<double>(yaml, "usb_frame_rate");
-  usb_gamma_ = tools::read<double>(yaml, "usb_gamma");
-  usb_gain_ = tools::read<double>(yaml, "usb_gain");
-  usb_brightness_ =  tools::read<double>(yaml, "usb_brightness");
-  usb_contrast_ = tools::read<double>(yaml, "usb_contrast");
-  usb_saturation_ = tools::read<double>(yaml, "usb_saturation");
+
+  /// 设备绑定：yaml 的 usb_cameras.<角色> 存 v4l2 设备路径
+  /// （有唯一序列号的相机是 /dev/v4l/by-id/...，无序列号时是 /dev/v4l/by-path/...），
+  /// 由 train/bind_usb_cameras.py 标定后写入。直接打开该路径可避免 /dev/videoN 编号漂移。
+  const auto bound_cameras = yaml["usb_cameras"];
+  if (bound_cameras && bound_cameras[open_name_]) {
+    const auto path = bound_cameras[open_name_].as<std::string>();
+    if (!path.empty()) {
+      device_path_ = path;
+      bound_ = true;
+    }
+  }
+
+  // 兼容旧调用（video0 / video2 / video4）与直接传绝对路径的情况
+  if (device_path_.empty()) {
+    device_path_ = (!open_name_.empty() && open_name_[0] == '/') ? open_name_ : "/dev/" + open_name_;
+    tools::logger()->warn(
+      "[{}] 未在 configs 中找到 usb_cameras.{}，回退按设备名打开 {}", open_name_, open_name_,
+      device_path_);
+  }
+
+  device_name = open_name_;
+
+  /// 相机参数：先读全局键，usb_camera_params.<角色> 中的同名键优先（每台可单独覆盖）
+  auto param = [&](const std::string & key) -> double {
+    const auto overrides = yaml["usb_camera_params"];
+    if (overrides && overrides[open_name_] && overrides[open_name_][key])
+      return overrides[open_name_][key].as<double>();
+    return tools::read<double>(yaml, key);
+  };
+
+  image_width_ = param("image_width");
+  image_height_ = param("image_height");
+  usb_exposure_ = param("usb_exposure");
+  usb_frame_rate_ = param("usb_frame_rate");
+  usb_gamma_ = param("usb_gamma");
+  usb_gain_ = param("usb_gain");
+  usb_brightness_ = param("usb_brightness");
+  usb_contrast_ = param("usb_contrast");
+  usb_saturation_ = param("usb_saturation");
+
+  tools::logger()->info(
+    "USBCamera [{}] device path: {}{}", open_name_, device_path_,
+    bound_ ? "" : " (未绑定，按编号打开)");
+
   try_open();
 
   // 守护线程
@@ -110,47 +146,42 @@ void USBCamera::read(cv::Mat & img, std::chrono::steady_clock::time_point & time
 void USBCamera::open()
 {
   std::lock_guard<std::mutex> lock(cap_mutex_);
-  std::string true_device_name = "/dev/" + open_name_;
-  cap_.open(true_device_name, cv::CAP_V4L);
+  // device_path_ 为 yaml 绑定的 /dev/v4l/by-id|by-path 链接（或旧的 /dev/videoN），直接打开
+  cap_.open(device_path_, cv::CAP_V4L);
   if (!cap_.isOpened()) {
-    tools::logger()->warn("Failed to open USB camera");
+    tools::logger()->warn(
+      "Failed to open USB camera [{}] from {}{}", device_name, device_path_,
+      bound_ ? "（确认相机的 USB 插口未变，否则重跑 train/bind_usb_cameras.py 重新标定）" : "");
     return;
   }
-  // 通过sharpness确定usb相机的左右
-  sharpness_ = cap_.get(cv::CAP_PROP_SHARPNESS);
+
+  // 角色名由 yaml 绑定决定；仅旧调用方式（video0/video2/video4）才仍按锐度区分左右后
+  if (!bound_) {
+    sharpness_ = static_cast<int>(cap_.get(cv::CAP_PROP_SHARPNESS));
+    if (sharpness_ == 2) {
+      device_name = "left";
+    } else if (sharpness_ == 3) {
+      device_name = "right";
+    } else if (sharpness_ == 4) {
+      device_name = "back";
+    }
+  }
+
+  // 相机参数统一按 yaml（全局值 + usb_camera_params.<角色> 覆盖）设置，
+  // 不再像以前那样只有锐度为 2/3/4 时才生效
   cap_.set(cv::CAP_PROP_FOURCC, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'));
   cap_.set(cv::CAP_PROP_FPS, usb_frame_rate_);
   cap_.set(cv::CAP_PROP_AUTO_EXPOSURE, 1);
   cap_.set(cv::CAP_PROP_GAMMA, usb_gamma_);
   cap_.set(cv::CAP_PROP_GAIN, usb_gain_);
+  cap_.set(cv::CAP_PROP_FRAME_WIDTH, image_width_);
+  cap_.set(cv::CAP_PROP_FRAME_HEIGHT, image_height_);
+  cap_.set(cv::CAP_PROP_EXPOSURE, usb_exposure_);
+  cap_.set(cv::CAP_PROP_CONTRAST, usb_contrast_);      // 对比度
+  cap_.set(cv::CAP_PROP_BRIGHTNESS, usb_brightness_);  // 亮度
+  cap_.set(cv::CAP_PROP_SATURATION, usb_saturation_);  // 饱和度
 
-  if (sharpness_ == 2) {
-    device_name = "left";
-    cap_.set(cv::CAP_PROP_FRAME_WIDTH, image_width_);
-    cap_.set(cv::CAP_PROP_FRAME_HEIGHT, image_height_);
-    cap_.set(cv::CAP_PROP_EXPOSURE, usb_exposure_);
-    cap_.set(cv::CAP_PROP_CONTRAST, usb_contrast_);    // 对比度
-    cap_.set(cv::CAP_PROP_BRIGHTNESS, usb_brightness_);  // 亮度
-    cap_.set(cv::CAP_PROP_SATURATION, usb_saturation_);  // 饱和度
-  } else if (sharpness_ == 3) {
-    device_name = "right";
-    cap_.set(cv::CAP_PROP_FRAME_WIDTH, image_width_);
-    cap_.set(cv::CAP_PROP_FRAME_HEIGHT, image_height_);
-    cap_.set(cv::CAP_PROP_EXPOSURE, usb_exposure_);
-    cap_.set(cv::CAP_PROP_CONTRAST, usb_contrast_);    // 对比度
-    cap_.set(cv::CAP_PROP_BRIGHTNESS, usb_brightness_);  // 亮度
-    cap_.set(cv::CAP_PROP_SATURATION, usb_saturation_);  // 饱和度
-  }else if (sharpness_ == 4){
-    device_name = "back";
-    cap_.set(cv::CAP_PROP_FRAME_WIDTH, image_width_);
-    cap_.set(cv::CAP_PROP_FRAME_HEIGHT, image_height_);
-    cap_.set(cv::CAP_PROP_EXPOSURE, usb_exposure_);
-    cap_.set(cv::CAP_PROP_CONTRAST, usb_contrast_);    // 对比度
-    cap_.set(cv::CAP_PROP_BRIGHTNESS, usb_brightness_);  // 亮度
-    cap_.set(cv::CAP_PROP_SATURATION, usb_saturation_);  // 饱和度
-  }
-
-  tools::logger()->info("{} USBCamera opened", device_name);
+  tools::logger()->info("{} USBCamera opened (device {})", device_name, device_path_);
   // tools::logger()->info("USBCamera exposure time:{}", cap_.get(cv::CAP_PROP_EXPOSURE));
   tools::logger()->info("USBCamera fps:{}", cap_.get(cv::CAP_PROP_FPS));
   // tools::logger()->info("USBCamera gamma:{}", cap_.get(cv::CAP_PROP_GAMMA));

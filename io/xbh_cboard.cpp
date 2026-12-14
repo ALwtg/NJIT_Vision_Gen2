@@ -37,6 +37,24 @@ XbhCBoard::XbhCBoard(const std::string & config_path)
   tools::logger()->info("[XbhCboard] Waiting for queue_...");
   queue_.pop(data_ahead_);  //给data_ahead_一个初始值
   queue_.pop(data_behind_); //给data_behind_一个初始值
+
+  if (can_mode_ == CanMode::ros_publish) {
+#ifdef IO_HAS_ROS2
+    aim_pub_ = std::make_unique<AimCmdPublisher>(aim_cmd_topic_);
+    if (aim_pub_->ok()) {
+      tools::logger()->info(
+        "[XbhCboard] 自瞄帧发布到 {}，由 can_command 合帧后唯一写 CAN", aim_cmd_topic_);
+    } else {
+      aim_pub_.reset();
+      tools::logger()->warn("[XbhCboard] aim_cmd 发布器不可用，回退直发 CAN");
+    }
+#else
+    tools::logger()->warn("[XbhCboard] 本次编译未包含 ROS2，aim_can_mode=ros_publish 退化为直发 CAN");
+#endif
+  } else {
+    tools::logger()->info("[XbhCboard] aim_can_mode=direct_can，本类直写 CAN（注意总线写者冲突）");
+  }
+
   tools::logger()->info("[XbhCboard] Opened.");
 }
 
@@ -72,18 +90,38 @@ void XbhCBoard::send(Command command) const
   const int16_t yaw_raw = encode_deg(yaw_deg);
   const int16_t pitch_raw = encode_deg(pitch_deg);
 
+  // 自瞄只控云台，vx / vy 固定为 0（d5..d7 保持 0）
+  CanFrame8 data{};
+  data[0] = (command.control ? 0x01 : 0x00) | (command.shoot ? 0x02 : 0x00);
+  //data[0] = (command.control ? 0x01 : 0x00) | (command.shoot ? 0x00: 0x00);
+  data[1] = (yaw_raw >> 8) & 0xFF;
+  data[2] = yaw_raw & 0xFF;
+  data[3] = (pitch_raw >> 8) & 0xFF;
+  data[4] = pitch_raw & 0xFF;
+
+#ifdef IO_HAS_ROS2
+  // 交由 io::CanCommand 与导航帧合并后唯一写总线；
+  // 话题上没有订阅者（can_command_node 没启动）时回退直发，避免云台完全不动
+  if (can_mode_ == CanMode::ros_publish && aim_pub_ && aim_pub_->ok()) {
+    if (aim_pub_->subscribers() > 0) {
+      aim_pub_->publish(data);
+      return;
+    }
+
+    static auto last_warn = std::chrono::steady_clock::time_point{};
+    const auto now = std::chrono::steady_clock::now();
+    if (last_warn == std::chrono::steady_clock::time_point{} || tools::delta_time(now, last_warn) >= 1.0) {
+      last_warn = now;
+      tools::logger()->warn("[XbhCboard] {} 无订阅者（can_command_node 未运行），回退直发 CAN", aim_cmd_topic_);
+    }
+  }
+#endif
+
   can_frame frame;
   frame.can_id = send_canid_;
   frame.can_dlc = 8;
   std::memset(frame.data, 0, sizeof(frame.data));
-
-  // 自瞄只控云台，vx / vy 固定为 0（d5..d7 保持 0）
-  frame.data[0] = (command.control ? 0x01 : 0x00) | (command.shoot ? 0x02 : 0x00);
-  //frame.data[0] = (command.control ? 0x01 : 0x00) | (command.shoot ? 0x00: 0x00);
-  frame.data[1] = (yaw_raw >> 8) & 0xFF;
-  frame.data[2] = yaw_raw & 0xFF;
-  frame.data[3] = (pitch_raw >> 8) & 0xFF;
-  frame.data[4] = pitch_raw & 0xFF;
+  std::copy(data.begin(), data.end(), frame.data);
 
   try {
     can_.write(&frame);
@@ -141,6 +179,22 @@ std::string XbhCBoard::read_yaml(const std::string & config_path)
   if (!yaml["can_interface"]) {
     throw std::runtime_error("Missing 'can_interface' in YAML configuration.");
   }
+
+  // 下发方式：ros_publish（默认）把 8 字节帧发布到 aim_cmd_topic，交 can_command 唯一写总线；
+  // direct_can 保留旧行为，本类直写 CAN（此时总线上会有两个写者，仅作调试回退）
+  const std::string mode =
+    yaml["aim_can_mode"] ? yaml["aim_can_mode"].as<std::string>() : std::string("ros_publish");
+  if (mode == "direct_can" || mode == "direct") {
+    can_mode_ = CanMode::direct_can;
+  } else {
+    if (mode != "ros_publish" && mode != "ros") {
+      tools::logger()->warn("[XbhCboard] 未知 aim_can_mode='{}'，按 ros_publish 处理", mode);
+    }
+    can_mode_ = CanMode::ros_publish;
+  }
+
+  aim_cmd_topic_ =
+    yaml["aim_cmd_topic"] ? yaml["aim_cmd_topic"].as<std::string>() : std::string("/aim_cmd");
 
   return yaml["can_interface"].as<std::string>();
 }

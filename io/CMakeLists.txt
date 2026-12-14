@@ -45,16 +45,38 @@ find_package(std_msgs QUIET)
 find_package(rosidl_typesupport_cpp QUIET)
 find_package(sp_msgs QUIET)
 
-# 如果找不到 ROS 环境，则跳过 ROS 相关的部分
-if(NOT ament_cmake_FOUND OR NOT rclcpp_FOUND OR NOT std_msgs_FOUND OR NOT rosidl_typesupport_cpp_FOUND OR NOT sp_msgs_FOUND)
-    message(WARNING "ROS2 not found, skipping ROS2 specific code.")
+# can_command 只用 rclcpp + std_msgs，不依赖 sp_msgs，因此单独判断，
+# 这样即使镜像里没有 sp_msgs 也能编出 CAN 指令汇聚节点
+if(ament_cmake_FOUND AND rclcpp_FOUND AND std_msgs_FOUND AND rosidl_typesupport_cpp_FOUND)
+    message(STATUS "ROS2 environment found: building can_command_node.")
+
+    target_sources(io PRIVATE ros2/can_command.cpp)
+
+    # 供 io 及其使用方（如 xbh_cboard）判断是否编进了 ROS2 通路
+    target_compile_definitions(io PUBLIC IO_HAS_ROS2)
+
+    include_directories(${std_msgs_INCLUDE_DIRS})
+    ament_target_dependencies(io rclcpp std_msgs)
+
+    # CAN 指令汇聚节点的独立入口（薄 main，逻辑在 io/ros2/can_command.cpp）
+    add_executable(can_command_node can_command_node.cpp)
+    target_link_libraries(can_command_node ${OpenCV_LIBS} fmt::fmt yaml-cpp tools io)
+    ament_target_dependencies(can_command_node rclcpp std_msgs)
+    # 与其它可执行文件保持一致，产物落在 build/ 根目录：./build/can_command_node
+    set_target_properties(can_command_node PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 else()
-    message(STATUS "ROS2 environment found, compiling ROS2-related code.")
-    
+    message(WARNING "ROS2 not found, skipping can_command_node.")
+endif()
+
+# 依赖自定义消息包 sp_msgs 的部分（与导航侧互通）单独判断
+if(ament_cmake_FOUND AND rclcpp_FOUND AND std_msgs_FOUND AND rosidl_typesupport_cpp_FOUND AND sp_msgs_FOUND)
+    message(STATUS "ROS2 environment found, compiling sp_msgs-related code.")
+
     # 添加 ROS2 相关的文件
     target_sources(io PRIVATE ros2/publish2nav.cpp ros2/ros2.cpp ros2/subscribe2nav.cpp)
 
     # 设置 ROS2 依赖
-    include_directories(${std_msgs_INCLUDE_DIRS})
-    ament_target_dependencies(io rclcpp std_msgs sp_msgs)
+    ament_target_dependencies(io sp_msgs)
+else()
+    message(WARNING "sp_msgs not found, skipping ROS2 sp_msgs code.")
 endif()
