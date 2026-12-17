@@ -10,11 +10,24 @@
   分辨率 / 帧率（image_width / image_height / usb_frame_rate）不出滑条，
   需要改时按 i 直接输入数值即可
 
+YOLO 装甲板识别（按 y 开关，默认关）
+----------------------------------
+  用 yaml 的 xbh_yolo11_model_path（assets/best.onnx）走 cv2.dnn 推理，
+  预处理 / 解析 / NMS / 传统视觉判色与 tasks/auto_aim/yolos/xbh_yolo11_pose.cpp
+  和 tasks/auto_aim/armor_color.cpp 保持一致；开关打开后在当前画面上叠画
+  检测框、4 个关键点（带 0~3 序号）、置信度与判色（红/蓝 + B/R 分数）。
+  识别相关滑条（分数门限按当前相机来源取 main_/usb_xbh_score_threshold）：
+      xbh_score_threshold / xbh_nms_threshold / xbh_kpt_visibility_threshold /
+      xbh_color_min_brightness / xbh_color_min_saturation / xbh_color_stride /
+      xbh_color_shrink
+
 写回策略
 --------
   USB：每台最终值全部写进 usb_camera_params.<角色>（9 个键都写全），
        顶层 image_width / usb_exposure 等全局键保持不动，只作默认值
   工业相机：exposure_ms / gain 直接改写顶层同名键（保留行尾注释）
+  YOLO：上面 7 组识别滑条的最终值改写顶层同名键（score 门限写 main_/usb_ 两个键，
+        保留行尾注释；模型路径 / 输入尺寸 / kpt 映射等结构参数不从本脚本改写）
 
 用法
 ----
@@ -27,6 +40,7 @@
 按键
 ----
     1 / 2 / 3   切到 left / right / back         4   切到海康工业相机
+    y           开关 YOLO 装甲板识别（首次开启时加载 onnx 模型）
     i           直接输入数值（终端里敲 key=value，回车取消）
     s           保存到 yaml，然后继续调（可反复保存）
     q / ESC     退出（退出时若有未保存修改会提示）
@@ -113,6 +127,52 @@ HIK_PARAMS = [
     Param("gain", "Gain", 0.0, 30.0, 0.1),
 ]
 
+# YOLO 模型结构参数默认值（与 tasks/auto_aim/yolos/xbh_yolo11_pose.cpp 一致；yaml 缺键时兜底）
+YOLO_DEFAULTS = {
+    "xbh_yolo11_model_path": "assets/best.onnx",
+    "xbh_input_width": 736,
+    "xbh_input_height": 544,
+    "xbh_class_num": 1,
+    "xbh_kpt_num": 4,
+    "xbh_kpt_values": 3,
+    "xbh_kpt_indices": [0, 2, 3, 1],
+    "xbh_big_armor_ratio": 100.0,
+    "xbh_armor_color": "blue",
+    "xbh_kpt_visibility_threshold": 0.0,
+    "main_xbh_score_threshold": 0.7,
+    "usb_xbh_score_threshold": 0.7,
+    "xbh_nms_threshold": 0.3,
+    "xbh_color_min_brightness": 90,
+    "xbh_color_min_saturation": 0.30,
+    "xbh_color_stride": 1,
+    "xbh_color_shrink": 1,
+}
+
+# 可用滑条调、并按 s 写回 yaml 的识别参数（score 门限按相机来源拆成 main_/usb_ 两个键）
+YOLO_TUNABLE_KEYS = (
+    "main_xbh_score_threshold",
+    "usb_xbh_score_threshold",
+    "xbh_nms_threshold",
+    "xbh_kpt_visibility_threshold",
+    "xbh_color_min_brightness",
+    "xbh_color_min_saturation",
+    "xbh_color_stride",
+    "xbh_color_shrink",
+)
+
+# (滑条名, yaml 键模板, lo, hi, step)；{source} 按当前相机来源替换成 main / usb
+YOLO_SLIDERS = (
+    ("xbh_score_threshold", "{source}_xbh_score_threshold", 0.0, 1.0, 0.01),
+    ("xbh_nms_threshold", "xbh_nms_threshold", 0.0, 1.0, 0.01),
+    ("xbh_kpt_visibility_threshold", "xbh_kpt_visibility_threshold", 0.0, 1.0, 0.02),
+    ("xbh_color_min_brightness", "xbh_color_min_brightness", 0, 255, 1),
+    ("xbh_color_min_saturation", "xbh_color_min_saturation", 0.0, 1.0, 0.02),
+    ("xbh_color_stride", "xbh_color_stride", 1, 8, 1),
+    ("xbh_color_shrink", "xbh_color_shrink", 0, 20, 1),
+)
+# 滑条 Param 的 prop 字段在 YOLO 滑条里复用为 yaml 键模板（非 cv2 属性）
+YOLO_PARAMS = [Param(name, key_tpl, lo, hi, step) for name, key_tpl, lo, hi, step in YOLO_SLIDERS]
+
 
 # --------------------------------------------------------------------------- #
 # yaml 读取 / 写回（只改 usb_camera_params 段与 exposure_ms / gain 两行，其余原样保留）
@@ -124,6 +184,23 @@ def _to_number(value):
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def _to_int_list(value, default):
+    """解析形如 [0, 2, 3, 1] 的整数列表（yaml 真列表 / 兜底解析得到的字符串都兼容）。"""
+    if isinstance(value, (list, tuple)):
+        try:
+            return [int(v) for v in value]
+        except (TypeError, ValueError):
+            return list(default)
+    if isinstance(value, str):
+        text = value.strip().strip("[]()")
+        try:
+            items = [int(float(v)) for v in re.split(r"[,\s]+", text) if v]
+            return items or list(default)
+        except ValueError:
+            return list(default)
+    return list(default)
 
 
 def _fmt_number(value) -> str:
@@ -161,6 +238,27 @@ class Config:
             "exposure_ms": _to_number(data.get("exposure_ms")) or 25.0,
             "gain": _to_number(data.get("gain")) or 0.0,
         }
+        self.yolo = self._parse_yolo(data)
+
+    @staticmethod
+    def _parse_yolo(data: dict) -> dict:
+        """读 yaml 里的 YOLO 相关键，缺键 / 类型不符时用 YOLO_DEFAULTS 兜底。"""
+        cfg = {}
+        for key, default in YOLO_DEFAULTS.items():
+            raw = data.get(key, default)
+            if isinstance(default, list):
+                cfg[key] = _to_int_list(raw, default)
+            elif isinstance(default, bool):
+                cfg[key] = bool(raw)
+            elif isinstance(default, int):
+                number = _to_number(raw)
+                cfg[key] = default if number is None else int(number)
+            elif isinstance(default, float):
+                number = _to_number(raw)
+                cfg[key] = default if number is None else float(number)
+            else:
+                cfg[key] = default if raw is None else str(raw)
+        return cfg
 
     # ---------------------------- 读 ---------------------------- #
     def _load(self) -> dict:
@@ -172,10 +270,13 @@ class Config:
             return _fallback_parse(self.text)
 
     # ---------------------------- 写 ---------------------------- #
-    def save(self, usb_values: dict, hik_values: dict) -> None:
+    def save(self, usb_values: dict, hik_values: dict, yolo_values: dict) -> None:
         text = _replace_top_block(self.text, "usb_camera_params", _usb_params_block(usb_values))
         text = _replace_scalar(text, "exposure_ms", _fmt_number(hik_values["exposure_ms"]))
         text = _replace_scalar(text, "gain", _fmt_number(hik_values["gain"]))
+        for key in YOLO_TUNABLE_KEYS:
+            if key in yolo_values:
+                text = _replace_scalar(text, key, _fmt_number(yolo_values[key]))
         self.path.write_text(text, encoding="utf-8")
         self.text = text
 
@@ -362,6 +463,229 @@ class HikCamera:
 
 
 # --------------------------------------------------------------------------- #
+# YOLO 识别（cv2.dnn 复刻 xbh_yolo11_pose.cpp + armor_color.cpp）
+# --------------------------------------------------------------------------- #
+class ArmorColorClassifier:
+    """复刻 tasks/auto_aim/armor_color.cpp：裁剪检测框后按红蓝通道差分打分判色。"""
+
+    def __init__(self, min_brightness, min_saturation, stride, shrink):
+        self.min_brightness = int(min_brightness)
+        self.min_saturation = float(min_saturation)
+        self.stride = max(1, int(stride))
+        self.shrink = int(shrink)
+
+    def score(self, bgr: np.ndarray, box) -> tuple:
+        """返回 (red, blue, samples)：仅统计亮度 / 饱和度达标的发光像素。"""
+        x, y, w, h = (int(v) for v in box)
+        x += self.shrink
+        y += self.shrink
+        w -= 2 * self.shrink
+        h -= 2 * self.shrink
+        img_h, img_w = bgr.shape[:2]
+        x0, y0 = max(0, x), max(0, y)
+        x1, y1 = min(img_w, x + w), min(img_h, y + h)
+        if x1 <= x0 or y1 <= y0:
+            return 0.0, 0.0, 0
+        patch = bgr[y0:y1:self.stride, x0:x1:self.stride].astype(np.int32)
+        b, g, r = patch[..., 0], patch[..., 1], patch[..., 2]
+        max_c = np.maximum(np.maximum(b, g), r)
+        min_c = np.minimum(np.minimum(b, g), r)
+        sat = np.where(max_c > 0, (max_c - min_c) / np.maximum(max_c, 1), 0.0)
+        mask = (max_c >= self.min_brightness) & (sat >= self.min_saturation)
+        b, g, r = b[mask], g[mask], r[mask]
+        samples = int(b.size)
+        if samples == 0:
+            return 0.0, 0.0, 0
+        blue = float(np.maximum(0, b - np.maximum(r, g)).sum())
+        red = float(np.maximum(0, r - np.maximum(b, g)).sum())
+        return red, blue, samples
+
+    def judge(self, bgr: np.ndarray, box, fallback: str) -> tuple:
+        """返回 (color, red, blue)；框无效 / 无发光像素 / 总分为 0 时回退 fallback。"""
+        red, blue, samples = self.score(bgr, box)
+        if samples == 0 or (red + blue) <= 0.0:
+            return fallback, red, blue
+        return ("red" if red > blue else "blue"), red, blue
+
+
+def _dist(p, q) -> float:
+    return float(np.hypot(p[0] - q[0], p[1] - q[1]))
+
+
+def _valid_quad(points: list, img_w: int, img_h: int) -> bool:
+    """四点退化学检查（与 xbh_yolo11_pose.cpp 的 valid_quad 一致）。"""
+    if len(points) != 4:
+        return False
+    for x, y in points:
+        if not (np.isfinite(x) and np.isfinite(y)):
+            return False
+        if x < -img_w or x > 2.0 * img_w or y < -img_h or y > 2.0 * img_h:
+            return False
+    min_len = 1.0
+    left_w = _dist(points[0], points[3])
+    right_w = _dist(points[1], points[2])
+    top_l = _dist(points[0], points[1])
+    bottom_l = _dist(points[3], points[2])
+    return min(left_w, right_w) > min_len and min(top_l, bottom_l) > min_len
+
+
+def _armor_ratio(points: list) -> float:
+    """与 Armor 神经网络构造函数一致：max(长边) / max(宽边)。"""
+    max_width = max(_dist(points[0], points[3]), _dist(points[1], points[2]))
+    max_length = max(_dist(points[0], points[1]), _dist(points[3], points[2]))
+    if max_width <= 0.0:
+        return 0.0
+    return max_length / max_width
+
+
+class XbhYoloPose:
+    """XBH YOLO11-POSE 的 Python 版：letterbox → cv2.dnn 推理 → 解析/NMS → 判色。"""
+
+    def __init__(self, model_path: Path, static_cfg: dict, tunable: dict):
+        self.model_path = model_path
+        self.static = static_cfg        # 模型结构参数（输入尺寸 / kpt 映射 / 兜底颜色等）
+        self.tunable = tunable          # 滑条可调参数（session.yolo_values，原地更新即生效）
+        self.net = cv2.dnn.readNetFromONNX(str(model_path))
+        self.net.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
+        self.net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
+
+    def detect(self, frame: np.ndarray, score_threshold: float) -> list:
+        """返回检测列表：{box:(l,t,w,h), conf, color, red, blue, ratio, points:[(x,y)*4]}。"""
+        img_h, img_w = frame.shape[:2]
+        in_w = int(self.static["xbh_input_width"])
+        in_h = int(self.static["xbh_input_height"])
+        class_num = int(self.static["xbh_class_num"])
+        kpt_num = int(self.static["xbh_kpt_num"])
+        kpt_indices = [int(v) for v in self.static["xbh_kpt_indices"]]
+        if len(kpt_indices) != 4:
+            return []
+
+        # letterbox：保持比例居中填充 114 灰（与 xbh_yolo11_pose.cpp 一致）
+        scale = min(in_w / max(1, img_w), in_h / max(1, img_h))
+        w = min(in_w, max(1, int(round(img_w * scale))))
+        h = min(in_h, max(1, int(round(img_h * scale))))
+        pad_x = (in_w - w) // 2
+        pad_y = (in_h - h) // 2
+        letterbox = np.full((in_h, in_w, 3), 114, np.uint8)
+        letterbox[pad_y:pad_y + h, pad_x:pad_x + w] = cv2.resize(frame, (w, h),
+                                                                interpolation=cv2.INTER_LINEAR)
+
+        blob = cv2.dnn.blobFromImage(letterbox, scalefactor=1.0 / 255.0, size=(in_w, in_h),
+                                     swapRB=True, crop=False)
+        self.net.setInput(blob)
+        output = self.net.forward()
+        if output.ndim < 2:
+            return []
+        out = output[output.ndim - 2:]
+
+        # 维度对齐成 [anchors, channels]
+        expected = 4 + class_num + kpt_num * int(self.static["xbh_kpt_values"])
+        if out.shape[1] == expected and out.shape[0] != expected:
+            pred = out
+        elif out.shape[0] == expected and out.shape[1] != expected:
+            pred = out.T
+        elif out.shape[0] <= out.shape[1]:
+            pred = out.T
+        else:
+            pred = out
+        kpt_offset = 4 + class_num
+        kpt_channels = pred.shape[1] - kpt_offset
+        if kpt_num <= 0 or kpt_channels <= 0 or kpt_channels % kpt_num != 0:
+            return []
+        kpt_values = kpt_channels // kpt_num
+
+        # 逐 anchor 预筛：类别分数取最大
+        cls_scores = pred[:, 4:4 + class_num]
+        if cls_scores.size == 0:
+            return []
+        scores = cls_scores.max(axis=1)
+        rows = np.nonzero(scores >= float(score_threshold))[0]
+        if rows.size == 0:
+            return []
+
+        vis_threshold = float(self.tunable.get("xbh_kpt_visibility_threshold", 0.0))
+        boxes, confidences, candidates = [], [], []
+        for r in rows:
+            row = pred[r]
+            cx, cy, bw, bh = float(row[0]), float(row[1]), float(row[2]), float(row[3])
+            left = int((cx - 0.5 * bw - pad_x) / scale)
+            top = int((cy - 0.5 * bh - pad_y) / scale)
+            box_w = int(bw / scale)
+            box_h = int(bh / scale)
+            if box_w <= 0 or box_h <= 0:
+                continue
+            points = []
+            valid = True
+            for i in range(4):
+                kidx = kpt_indices[i]
+                if kidx < 0 or kidx >= kpt_num:
+                    valid = False
+                    break
+                base = kpt_offset + kidx * kpt_values
+                kx = float(row[base])
+                ky = float(row[base + 1])
+                kv = float(row[base + 2]) if kpt_values >= 3 else 1.0
+                if kv < vis_threshold:
+                    valid = False
+                    break
+                points.append(((kx - pad_x) / scale, (ky - pad_y) / scale))
+            if not valid or not _valid_quad(points, img_w, img_h):
+                continue
+            conf = float(scores[r])
+            boxes.append([left, top, box_w, box_h])
+            confidences.append(conf)
+            candidates.append({"box": (left, top, box_w, box_h), "conf": conf, "points": points})
+        if not candidates:
+            return []
+
+        # 单类 NMS
+        nms_threshold = float(self.tunable.get("xbh_nms_threshold", 0.3))
+        keep = cv2.dnn.NMSBoxes(boxes, confidences, float(score_threshold), nms_threshold)
+        if len(keep) == 0:
+            return []
+
+        # 判色（每帧按当前滑条值重建分类器）+ 组装
+        classifier = ArmorColorClassifier(
+            self.tunable.get("xbh_color_min_brightness", 90),
+            self.tunable.get("xbh_color_min_saturation", 0.30),
+            self.tunable.get("xbh_color_stride", 1),
+            self.tunable.get("xbh_color_shrink", 1),
+        )
+        fallback = str(self.static.get("xbh_armor_color", "blue"))
+        armors = []
+        for i in np.array(keep).flatten().tolist():
+            cand = candidates[int(i)]
+            color, red, blue = classifier.judge(frame, cand["box"], fallback)
+            ratio = _armor_ratio(cand["points"])
+            if not np.isfinite(ratio) or ratio <= 0.0:
+                continue
+            cand.update({"color": color, "red": red, "blue": blue, "ratio": ratio})
+            armors.append(cand)
+        return armors
+
+    @staticmethod
+    def draw(canvas: np.ndarray, detections: list, scale: float) -> None:
+        """把检测框 / 关键点 / 置信度与判色画到画布上（坐标按画布缩放比换算）。"""
+        for det in detections:
+            left, top, box_w, box_h = det["box"]
+            x0, y0 = int(round(left * scale)), int(round(top * scale))
+            x1, y1 = int(round((left + box_w) * scale)), int(round((top + box_h) * scale))
+            color_name = det["color"]
+            bgr = (0, 0, 255) if color_name == "red" else (255, 0, 0)
+            cv2.rectangle(canvas, (x0, y0), (x1, y1), bgr, 1)
+            for i, (px, py) in enumerate(det["points"]):
+                pt = (int(round(px * scale)), int(round(py * scale)))
+                cv2.circle(canvas, pt, 3, (0, 255, 255), -1)
+                cv2.putText(canvas, str(i), (pt[0] + 3, pt[1] - 3),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.35, (0, 255, 255), 1)
+            label = (f"{det['conf']:.2f} {color_name} ratio={det['ratio']:.2f} "
+                     f"B{det['blue']:.0f} R{det['red']:.0f}")
+            ty = max(12, y0 - 4)
+            cv2.putText(canvas, label, (x0, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 0, 0), 3)
+            cv2.putText(canvas, label, (x0, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.45, bgr, 1)
+
+
+# --------------------------------------------------------------------------- #
 # 调参会话
 # --------------------------------------------------------------------------- #
 class Session:
@@ -380,6 +704,10 @@ class Session:
         self.dirty = False
         self.notice_text = ""
         self.notice_until = 0.0
+        # YOLO 识别：滑条可调参数（按 yaml 键名存）+ 懒加载模型 + 开关
+        self.yolo_values = {key: cfg.yolo[key] for key in YOLO_TUNABLE_KEYS}
+        self.yolo = None
+        self.yolo_on = False
 
     def flash(self, text: str, seconds: float = 2.5) -> None:
         """在画面左上角短暂显示一条提示。"""
@@ -398,6 +726,51 @@ class Session:
             return HIK_LABEL
         path = self.cfg.usb_cameras.get(self.current, "(未在 usb_cameras 中绑定)")
         return f"{self.current}  <-  {path}"
+
+    # ---------------------------- YOLO 识别 ---------------------------- #
+    def yolo_source(self) -> str:
+        """主相机（hikrobot）用 main_xbh_score_threshold，USB 相机用 usb_xbh_score_threshold。"""
+        return "main" if self.current == HIK else "usb"
+
+    def yolo_value_key(self, param: Param) -> str:
+        """把滑条 Param 映射到当前相机来源对应的 yaml 键（{source} 模板替换）。"""
+        return param.prop.format(source=self.yolo_source())
+
+    def yolo_score(self) -> float:
+        return float(self.yolo_values[f"{self.yolo_source()}_xbh_score_threshold"])
+
+    def _load_yolo(self) -> str:
+        """加载 onnx 模型（按 yaml 的 xbh_yolo11_model_path，依次尝试项目根 / 配置目录）。"""
+        cfg = self.cfg.yolo
+        rel = str(cfg["xbh_yolo11_model_path"])
+        path = Path(rel)
+        if not path.is_absolute():
+            candidates = [PROJECT_ROOT / rel, self.cfg.path.parent / rel, SCRIPT_DIR.parent / rel]
+            path = next((p for p in candidates if p.exists()), candidates[0])
+        if not path.exists():
+            return f"YOLO 模型不存在：{path}"
+        try:
+            self.yolo = XbhYoloPose(path, self.cfg.yolo, self.yolo_values)
+        except Exception as exc:  # onnx 损坏 / OpenCV 不支持该算子
+            self.yolo = None
+            return f"YOLO 加载失败：{exc}"
+        print(f"[YOLO] 已加载 {path}  输入 {cfg['xbh_input_width']}x{cfg['xbh_input_height']}"
+              f"  score 门限 {self.yolo_score():.2f}")
+        return ""
+
+    def toggle_yolo(self) -> None:
+        if self.yolo_on:
+            self.yolo_on = False
+            print("[YOLO] 已关闭")
+            return
+        if self.yolo is None:
+            err = self._load_yolo()
+            if err:
+                self.message = err
+                print(f"[YOLO] !! {err}")
+                return
+        self.yolo_on = True
+        print("[YOLO] 已开启")
 
     # ---------------------------- 切换相机 ---------------------------- #
     def switch(self, key: str) -> None:
@@ -426,12 +799,19 @@ class Session:
             cv2.destroyWindow(WINDOW)
         cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
         self._window_ready = True
-        cv2.resizeWindow(WINDOW, 900, 420)
+        cv2.resizeWindow(WINDOW, 900, 560)
         values = self.values()
         self.last_pos = {}
         for param in self.params():
             pos = param.pos_of(values[param.key])
             self.last_pos[param.key] = pos
+            cv2.createTrackbar(param.key, WINDOW, pos,
+                               int(round((param.hi - param.lo) / param.step)), lambda _v: None)
+        # YOLO 识别滑条（score 门限按当前相机来源取对应 yaml 键）
+        for param in YOLO_PARAMS:
+            key = self.yolo_value_key(param)
+            pos = param.pos_of(self.yolo_values[key])
+            self.last_pos[key] = pos
             cv2.createTrackbar(param.key, WINDOW, pos,
                                int(round((param.hi - param.lo) / param.step)), lambda _v: None)
 
@@ -445,6 +825,14 @@ class Session:
             value = param.value_of(pos)
             values[param.key] = value
             self.apply_one(param, value)
+            self.dirty = True
+        for param in YOLO_PARAMS:
+            key = self.yolo_value_key(param)
+            pos = cv2.getTrackbarPos(param.key, WINDOW)
+            if pos < 0 or pos == self.last_pos.get(key):
+                continue
+            self.last_pos[key] = pos
+            self.yolo_values[key] = param.value_of(pos)
             self.dirty = True
 
     def apply_one(self, param: Param, value) -> None:
@@ -502,20 +890,37 @@ class Session:
                             cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 220, 255), 1)
         else:
             scale = min(1.0, 900 / max(1, frame.shape[1]))
-            canvas = frame if scale >= 1.0 else cv2.resize(frame, dsize=None, fx=scale, fy=scale,
-                                                           interpolation=cv2.INTER_AREA)
+            if scale >= 1.0:
+                canvas = frame.copy()
+            else:
+                canvas = cv2.resize(frame, dsize=None, fx=scale, fy=scale,
+                                    interpolation=cv2.INTER_AREA)
             canvas = np.ascontiguousarray(canvas)
+            if self.yolo_on and self.yolo is not None:
+                try:
+                    detections = self.yolo.detect(frame, self.yolo_score())
+                    XbhYoloPose.draw(canvas, detections, scale)
+                except Exception as exc:  # 模型输入尺寸不符等，关闭识别并提示
+                    self.yolo_on = False
+                    self.message = f"YOLO 推理失败：{exc}"
+                    print(f"[YOLO] !! {self.message}")
 
         h, w = canvas.shape[:2]
         lines = [
             (f"[{self.current}] {self.title()}", (0, 255, 255)),
-            ("1=left 2=right 3=back 4=hikrobot   i=输入数值   s=保存(不退出)   q/ESC=退出",
+            ("1=left 2=right 3=back 4=hikrobot   y=YOLO识别   i=输入数值   s=保存(不退出)   q/ESC=退出",
              (0, 255, 0)),
+            (f"YOLO 识别: {'ON' if self.yolo_on else 'OFF'}（按 y 切换）",
+             (0, 255, 0) if self.yolo_on else (150, 150, 150)),
         ]
         values = self.values()
         pairs = [f"{p.key}={p.fmt(values[p.key])}" for p in self.params()]
         for i in range(0, len(pairs), 3):
             lines.append(("   ".join(pairs[i:i + 3]), (200, 200, 200)))
+        yolo_pairs = [f"{p.key}={p.fmt(self.yolo_values[self.yolo_value_key(p)])}"
+                      for p in YOLO_PARAMS]
+        for i in range(0, len(yolo_pairs), 3):
+            lines.append(("   ".join(yolo_pairs[i:i + 3]), (180, 200, 255)))
         if self.dirty:
             lines.append(("● 有未保存修改（按 s 写回，按 q 退出）", (0, 200, 255)))
         if self.notice_text and time.time() < self.notice_until:
@@ -619,6 +1024,8 @@ def main() -> int:
                 return 0
             if key in CAMERA_KEYS:
                 session.switch(CAMERA_KEYS[key])
+            elif key == ord("y"):
+                session.toggle_yolo()
             elif key == ord("i"):
                 session.prompt_values()
             elif key == ord("s"):
@@ -630,9 +1037,11 @@ def main() -> int:
                             f"{k}={_fmt_number(session.usb_values[role][k])}" for k in USB_KEYS))
                     print("  hik: " + ", ".join(
                         f"{k}={_fmt_number(v)}" for k, v in session.hik_values.items()))
+                    print("  yolo: " + ", ".join(
+                        f"{k}={_fmt_number(session.yolo_values[k])}" for k in YOLO_TUNABLE_KEYS))
                     session.flash("--dry-run：未写回 yaml")
                 else:
-                    cfg.save(session.usb_values, session.hik_values)
+                    cfg.save(session.usb_values, session.hik_values, session.yolo_values)
                     session.dirty = False
                     print(f"已写回 {config_path}  —— 可继续调整，按 s 再次保存，按 q 退出")
                     session.flash(f"已写回 {config_path.name}，可继续调")
