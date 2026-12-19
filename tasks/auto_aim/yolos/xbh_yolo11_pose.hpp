@@ -22,7 +22,8 @@ enum class XbhSource
 // 独立于历史 YOLO 工厂的 yolo11-pose 检测器，直接读取 onnx（OpenVINO 推理）
 // 模型输出：4(xywh) + nc(类别) + kpt_num * kpt_values(关键点)
 // 当前模型（4 点 1-pose）：nc = 1，kpt_num = 4，kpt_values = 3(x, y, visibility)
-// 其中装甲板四点顺序为：灯条左上角、灯条左下角、灯条右上角、灯条右下角
+// 模型关键点顺序（kpt_names: left_up/left_down/right_up/right_down）：
+// 左灯条上端中点、左灯条下端中点、右灯条上端中点、右灯条下端中点
 class XbhYolo11Pose
 {
 public:
@@ -64,8 +65,8 @@ private:
   double big_armor_ratio_ = 100.0;
 
   // 装甲板四点对应的关键点索引
-  // 模型输出顺序：0 灯条左上、1 灯条左下、2 灯条右上、3 灯条右下
-  // 映射后顺序（Armor / Solver 要求）：左上、右上、右下、左下
+  // 模型输出顺序：0 左灯条上端中点、1 左灯条下端中点、2 右灯条上端中点、3 右灯条下端中点
+  // 映射后顺序（Armor / Solver 要求）：左上、右上、右下、左下（均为灯条端部中点）
   std::vector<int> kpt_indices_{0, 2, 3, 1};
 
   // 关键点可见度门限（仅当 kpt_values >= 3 时生效）

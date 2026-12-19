@@ -33,7 +33,7 @@ ArmorName to_armor_name(const std::string & name)
   return ArmorName::sentry;
 }
 
-// 四点顺序固定为：左上、右上、右下、左下（与 Armor / Solver 一致）
+// 四点顺序固定为：左上、右上、右下、左下（与 Armor / Solver 一致），均为灯条端部中点
 // 只做退化学检查，不再按坐标几何重排，避免破坏模型给出的点序语义
 bool valid_quad(const std::vector<cv::Point2f> & keypoints, const cv::Size & img_size)
 {
@@ -46,13 +46,13 @@ bool valid_quad(const std::vector<cv::Point2f> & keypoints, const cv::Size & img
     if (pt.y < -img_size.height || pt.y > 2.0f * img_size.height) return false;
   }
 
-  const double width_left = cv::norm(keypoints[0] - keypoints[3]);    // 左灯条
-  const double width_right = cv::norm(keypoints[1] - keypoints[2]);   // 右灯条
-  const double height_top = cv::norm(keypoints[0] - keypoints[1]);    // 上边
-  const double height_bottom = cv::norm(keypoints[3] - keypoints[2]); // 下边
+  const double lightbar_len_left = cv::norm(keypoints[0] - keypoints[3]);   // 左灯条高度
+  const double lightbar_len_right = cv::norm(keypoints[1] - keypoints[2]);  // 右灯条高度
+  const double armor_width_top = cv::norm(keypoints[0] - keypoints[1]);     // 上边宽度
+  const double armor_width_bottom = cv::norm(keypoints[3] - keypoints[2]);  // 下边宽度
 
-  return std::min(width_left, width_right) > min_len &&
-         std::min(height_top, height_bottom) > min_len;
+  return std::min(lightbar_len_left, lightbar_len_right) > min_len &&
+         std::min(armor_width_top, armor_width_bottom) > min_len;
 }
 }  // namespace
 
@@ -278,7 +278,8 @@ std::list<Armor> XbhYolo11Pose::parse(
   }
 
   // 四点映射表合法性：kpt_indices_ 长度必须为 4（默认 {0,2,3,1}，即模型输出顺序
-  // 灯条左上/左下/右上/右下 → Armor 要求的 左上、右上、右下、左下），否则四点无法构成装甲板
+  // 左灯条上端中点/左灯条下端中点/右灯条上端中点/右灯条下端中点 → Armor 要求的
+  // 左上、右上、右下、左下），否则四点无法构成装甲板
   const int kpt_count = static_cast<int>(kpt_indices_.size());
   if (kpt_count != 4) {
     tools::logger()->warn("[xbh] xbh_kpt_indices should have 4 elements, got {}", kpt_count);
@@ -317,7 +318,7 @@ std::list<Armor> XbhYolo11Pose::parse(
     const int height = static_cast<int>(bh / scale);
     if (width <= 0 || height <= 0) continue;  // 还原后退化（贴边/极小框），丢弃
 
-    // 按 kpt_indices_ 固定映射为：左上、右上、右下、左下（不做几何重排）
+    // 按 kpt_indices_ 固定映射为：左上、右上、右下、左下（灯条端部中点，不做几何重排）
     std::vector<cv::Point2f> keypoints;
     keypoints.reserve(4);
     bool valid = true;

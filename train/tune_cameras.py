@@ -15,7 +15,9 @@ YOLO 装甲板识别（按 y 开关，默认关）
   用 yaml 的 xbh_yolo11_model_path（assets/best.onnx）走 cv2.dnn 推理，
   预处理 / 解析 / NMS / 传统视觉判色与 tasks/auto_aim/yolos/xbh_yolo11_pose.cpp
   和 tasks/auto_aim/armor_color.cpp 保持一致；开关打开后在当前画面上叠画
-  检测框、4 个关键点（带 0~3 序号）、置信度与判色（红/蓝 + B/R 分数）。
+  检测框、4 个关键点（带 0~3 序号，模型输出顺序为左灯条上端中点 / 左灯条下端中点 /
+  右灯条上端中点 / 右灯条下端中点，映射后 0~3 为左上 / 右上 / 右下 / 左下）、
+  置信度与判色（红/蓝 + B/R 分数）。关键点均为灯条端部中点，直接对应 PnP 物点。
   识别相关滑条（分数门限按当前相机来源取 main_/usb_xbh_score_threshold）：
       xbh_score_threshold / xbh_nms_threshold / xbh_kpt_visibility_threshold /
       xbh_color_min_brightness / xbh_color_min_saturation / xbh_color_stride /
@@ -136,6 +138,9 @@ YOLO_DEFAULTS = {
     "xbh_kpt_num": 4,
     "xbh_kpt_values": 3,
     "xbh_kpt_indices": [0, 2, 3, 1],
+    # 实测装甲板尺寸（mm，与 Solver PnP 物点一致；缺键时回退 40 / 125）
+    "xbh_lightbar_height_mm": 40.0,
+    "xbh_armor_width_mm": 125.0,
     "xbh_big_armor_ratio": 100.0,
     "xbh_armor_color": "blue",
     "xbh_kpt_visibility_threshold": 0.0,
@@ -146,6 +151,9 @@ YOLO_DEFAULTS = {
     "xbh_color_min_saturation": 0.30,
     "xbh_color_stride": 1,
     "xbh_color_shrink": 1,
+    # ROI 裁剪（与 xbh_yolo11_pose.cpp 一致）：use_roi=False 时忽略 roi
+    "use_roi": False,
+    "roi": {"x": 0, "y": 0, "width": -1, "height": -1},
 }
 
 # 可用滑条调、并按 s 写回 yaml 的识别参数（score 门限按相机来源拆成 main_/usb_ 两个键）
@@ -256,9 +264,29 @@ class Config:
             elif isinstance(default, float):
                 number = _to_number(raw)
                 cfg[key] = default if number is None else float(number)
+            elif isinstance(default, dict):
+                raw_map = raw if isinstance(raw, dict) else {}
+                cfg[key] = {}
+                for sub_key, sub_default in default.items():
+                    number = _to_number(raw_map.get(sub_key))
+                    if number is None:
+                        cfg[key][sub_key] = sub_default
+                    elif isinstance(sub_default, int):
+                        cfg[key][sub_key] = int(number)
+                    else:
+                        cfg[key][sub_key] = float(number)
             else:
                 cfg[key] = default if raw is None else str(raw)
         return cfg
+
+    def model_path(self) -> Path:
+        """按 xbh_yolo11_model_path 解析模型路径（相对项目根 / 配置目录依次尝试）。"""
+        rel = str(self.yolo["xbh_yolo11_model_path"])
+        path = Path(rel)
+        if not path.is_absolute():
+            candidates = [PROJECT_ROOT / rel, self.path.parent / rel, PROJECT_ROOT / "train" / rel]
+            path = next((p for p in candidates if p.exists()), candidates[0])
+        return path
 
     # ---------------------------- 读 ---------------------------- #
     def _load(self) -> dict:
@@ -513,7 +541,7 @@ def _dist(p, q) -> float:
 
 
 def _valid_quad(points: list, img_w: int, img_h: int) -> bool:
-    """四点退化学检查（与 xbh_yolo11_pose.cpp 的 valid_quad 一致）。"""
+    """四点退化学检查（与 xbh_yolo11_pose.cpp 的 valid_quad 一致；点序为灯条端部中点）。"""
     if len(points) != 4:
         return False
     for x, y in points:
@@ -522,15 +550,15 @@ def _valid_quad(points: list, img_w: int, img_h: int) -> bool:
         if x < -img_w or x > 2.0 * img_w or y < -img_h or y > 2.0 * img_h:
             return False
     min_len = 1.0
-    left_w = _dist(points[0], points[3])
-    right_w = _dist(points[1], points[2])
-    top_l = _dist(points[0], points[1])
-    bottom_l = _dist(points[3], points[2])
-    return min(left_w, right_w) > min_len and min(top_l, bottom_l) > min_len
+    lightbar_left = _dist(points[0], points[3])
+    lightbar_right = _dist(points[1], points[2])
+    armor_top = _dist(points[0], points[1])
+    armor_bottom = _dist(points[3], points[2])
+    return min(lightbar_left, lightbar_right) > min_len and min(armor_top, armor_bottom) > min_len
 
 
 def _armor_ratio(points: list) -> float:
-    """与 Armor 神经网络构造函数一致：max(长边) / max(宽边)。"""
+    """与 Armor 神经网络构造函数一致：max(中心距) / max(灯条高度)；真值≈width_mm/height_mm。"""
     max_width = max(_dist(points[0], points[3]), _dist(points[1], points[2]))
     max_length = max(_dist(points[0], points[1]), _dist(points[3], points[2]))
     if max_width <= 0.0:
@@ -550,7 +578,11 @@ class XbhYoloPose:
         self.net.setPreferableTarget(cv2.dnn.DNN_TARGET_CPU)
 
     def detect(self, frame: np.ndarray, score_threshold: float) -> list:
-        """返回检测列表：{box:(l,t,w,h), conf, color, red, blue, ratio, points:[(x,y)*4]}。"""
+        """返回检测列表：{box:(l,t,w,h), conf, color, red, blue, ratio, points:[(x,y)*4]}。
+
+        box / points 坐标始终还原到传入 frame 的原图坐标系；yaml use_roi=true 时先裁剪
+        roi 再推理（与 xbh_yolo11_pose.cpp 一致）。
+        """
         img_h, img_w = frame.shape[:2]
         in_w = int(self.static["xbh_input_width"])
         in_h = int(self.static["xbh_input_height"])
@@ -560,14 +592,35 @@ class XbhYoloPose:
         if len(kpt_indices) != 4:
             return []
 
+        # ROI 裁剪：与 C++ 一致，roi 宽/高 <=0 或 -1 表示到图像边界，裁剪区域与图像求交
+        src = frame
+        off_x = off_y = 0
+        if bool(self.static.get("use_roi", False)):
+            roi = self.static.get("roi") or {}
+            rx = int(roi.get("x", 0))
+            ry = int(roi.get("y", 0))
+            rw = int(roi.get("width", -1))
+            rh = int(roi.get("height", -1))
+            if rw == -1:
+                rw = img_w
+            if rh == -1:
+                rh = img_h
+            x0, y0 = max(0, rx), max(0, ry)
+            x1, y1 = min(img_w, rx + rw), min(img_h, ry + rh)
+            if rw <= 0 or rh <= 0 or x1 <= x0 or y1 <= y0:
+                return []
+            src = frame[y0:y1, x0:x1]
+            off_x, off_y = x0, y0
+        src_h, src_w = src.shape[:2]
+
         # letterbox：保持比例居中填充 114 灰（与 xbh_yolo11_pose.cpp 一致）
-        scale = min(in_w / max(1, img_w), in_h / max(1, img_h))
-        w = min(in_w, max(1, int(round(img_w * scale))))
-        h = min(in_h, max(1, int(round(img_h * scale))))
+        scale = min(in_w / max(1, src_w), in_h / max(1, src_h))
+        w = min(in_w, max(1, int(round(src_w * scale))))
+        h = min(in_h, max(1, int(round(src_h * scale))))
         pad_x = (in_w - w) // 2
         pad_y = (in_h - h) // 2
         letterbox = np.full((in_h, in_w, 3), 114, np.uint8)
-        letterbox[pad_y:pad_y + h, pad_x:pad_x + w] = cv2.resize(frame, (w, h),
+        letterbox[pad_y:pad_y + h, pad_x:pad_x + w] = cv2.resize(src, (w, h),
                                                                 interpolation=cv2.INTER_LINEAR)
 
         blob = cv2.dnn.blobFromImage(letterbox, scalefactor=1.0 / 255.0, size=(in_w, in_h),
@@ -629,7 +682,7 @@ class XbhYoloPose:
                     valid = False
                     break
                 points.append(((kx - pad_x) / scale, (ky - pad_y) / scale))
-            if not valid or not _valid_quad(points, img_w, img_h):
+            if not valid or not _valid_quad(points, src_w, src_h):
                 continue
             conf = float(scores[r])
             boxes.append([left, top, box_w, box_h])
@@ -655,10 +708,15 @@ class XbhYoloPose:
         armors = []
         for i in np.array(keep).flatten().tolist():
             cand = candidates[int(i)]
-            color, red, blue = classifier.judge(frame, cand["box"], fallback)
+            # 判色在 ROI 局部坐标系下按缩小后的框完成（与 C++ bgr_img / armor.box 一致）
+            color, red, blue = classifier.judge(src, cand["box"], fallback)
             ratio = _armor_ratio(cand["points"])
             if not np.isfinite(ratio) or ratio <= 0.0:
                 continue
+            # 输出前把框与关键点还原到原图坐标系
+            bx, by, bw, bh = cand["box"]
+            cand["box"] = (bx + off_x, by + off_y, bw, bh)
+            cand["points"] = [(px + off_x, py + off_y) for px, py in cand["points"]]
             cand.update({"color": color, "red": red, "blue": blue, "ratio": ratio})
             armors.append(cand)
         return armors
@@ -742,11 +800,7 @@ class Session:
     def _load_yolo(self) -> str:
         """加载 onnx 模型（按 yaml 的 xbh_yolo11_model_path，依次尝试项目根 / 配置目录）。"""
         cfg = self.cfg.yolo
-        rel = str(cfg["xbh_yolo11_model_path"])
-        path = Path(rel)
-        if not path.is_absolute():
-            candidates = [PROJECT_ROOT / rel, self.cfg.path.parent / rel, SCRIPT_DIR.parent / rel]
-            path = next((p for p in candidates if p.exists()), candidates[0])
+        path = self.cfg.model_path()
         if not path.exists():
             return f"YOLO 模型不存在：{path}"
         try:

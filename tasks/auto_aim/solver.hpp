@@ -35,6 +35,10 @@ private:
   Eigen::Vector3d t_camera2gimbal_;
   Eigen::Matrix3d R_gimbal2world_;
 
+  // PnP 物点（按灯条上下端中点构造）：尺寸来自 yaml 实测值，缺省回退 40mm / 125mm
+  std::vector<cv::Point3f> big_armor_points_;
+  std::vector<cv::Point3f> small_armor_points_;
+
   void optimize_yaw(Armor & armor) const;
 
   double armor_reprojection_error(const Armor & armor, double yaw, const double & inclined) const;

@@ -6,10 +6,13 @@
 /opt/MVS/lib/64/libMvCameraControl.so：
 
     预览窗口实时显示画面，按 p 保存当前帧到 assets/pictures（时间戳命名），
-    按 q 或 ESC 退出。
+    按 v 开关视觉识别（默认关；模型与参数取自 --config 指定的 sentry_xbh.yaml，
+    按主相机实例读取 main_xbh_score_threshold 并支持 use_roi / roi），
+    按 q 或 ESC 退出。开启识别后按 p 仍然保存未叠加任何绘制内容的原始图像。
 
     加 --video 后切换为录像模式：按 p 开始录制（再按 p 停止并保存），
-    视频写入 assets/videos（时间戳命名，mp4），按 q 或 ESC 停止录制并退出。
+    视频写入 assets/videos（时间戳命名，mp4），按 q 或 ESC 停止录制并退出；
+    录像模式下 v 识别同样可用，p 录制的始终是原始帧。
 
 相机参数（曝光 / 增益 / vid_pid）直接写死在 CAMERA_CONFIG 中，不再读 configs/camera.yaml。
 
@@ -17,6 +20,7 @@
     python3 train/get_picture.py
     python3 train/get_picture.py --out-dir /tmp/pics
     python3 train/get_picture.py --exposure 2.0 --gain 10.0
+    python3 train/get_picture.py --config configs/sentry_xbh.yaml
     python3 train/get_picture.py --video
     python3 train/get_picture.py --video --video-dir /tmp/videos
 """
@@ -31,6 +35,10 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+
+# 复用 train/tune_cameras.py 中已有的 yolo11-pose 识别与配置解析模块，避免维护两套实现
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from tune_cameras import Config, XbhYoloPose
 
 # --------------------------------------------------------------------------- #
 # 相机参数（写死，对应 configs/camera.yaml 中 hikrobot 的那一段）
@@ -48,6 +56,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT_DIR = PROJECT_ROOT / "assets" / "pictures"
 DEFAULT_VIDEO_DIR = PROJECT_ROOT / "assets" / "videos"
 DEFAULT_SDK_LIB_DIR = Path("/opt/MVS/lib")
+DEFAULT_CONFIG = PROJECT_ROOT / "configs" / "sentry_xbh.yaml"
 
 MV_OK = 0
 
@@ -608,6 +617,96 @@ def to_display(img: np.ndarray, max_width: int = 1280) -> np.ndarray:
 
 
 # --------------------------------------------------------------------------- #
+# 视觉识别（复用 tune_cameras.py 的 XbhYoloPose；v 键开关，首次开启时懒加载）
+# --------------------------------------------------------------------------- #
+class VisionRecognizer:
+    """工业相机实时识别：按 v 开关，主相机阈值 + ROI 配置取自 sentry_xbh.yaml。"""
+
+    def __init__(self, config_path: Path):
+        self.config_path = config_path
+        self.cfg = None
+        self.model = None
+        self.enabled = False
+        self.score_threshold = 0.7
+        self.detect_ms = 0.0
+        self.message = ""
+
+    def _ensure_loaded(self) -> bool:
+        if self.model is not None:
+            return True
+        if not self.config_path.exists():
+            self.message = f"配置文件不存在: {self.config_path}"
+            print(f"[YOLO] !! {self.message}")
+            return False
+        try:
+            self.cfg = Config(self.config_path)
+            model_path = self.cfg.model_path()
+            if not model_path.exists():
+                self.message = f"YOLO 模型不存在: {model_path}"
+                print(f"[YOLO] !! {self.message}")
+                return False
+            # 工业相机属于主相机实例：static / tunable 共用同一份 yaml 配置
+            self.model = XbhYoloPose(model_path, self.cfg.yolo, self.cfg.yolo)
+            self.score_threshold = float(self.cfg.yolo["main_xbh_score_threshold"])
+        except Exception as exc:
+            self.model = None
+            self.message = f"YOLO 加载失败: {exc}"
+            print(f"[YOLO] !! {self.message}")
+            return False
+
+        yolo = self.cfg.yolo
+        roi_info = ""
+        if yolo.get("use_roi"):
+            roi = yolo.get("roi") or {}
+            roi_info = (
+                f"  ROI=({roi.get('x')},{roi.get('y')},"
+                f"{roi.get('width')}x{roi.get('height')})"
+            )
+        print(
+            f"[YOLO] 已加载 {model_path}  输入 {yolo['xbh_input_width']}x{yolo['xbh_input_height']}"
+            f"  score 门限 {self.score_threshold:.2f}{roi_info}"
+        )
+        self.message = ""
+        return True
+
+    def toggle(self) -> None:
+        if self.enabled:
+            self.enabled = False
+            print("[YOLO] 已关闭")
+            return
+        self.message = ""
+        if not self._ensure_loaded():
+            return
+        self.enabled = True
+        print("[YOLO] 已开启")
+
+    def detect(self, img: np.ndarray) -> list:
+        """返回当前帧的检测结果；未开启或推理失败时返回空列表。"""
+        if not self.enabled or self.model is None:
+            return []
+        start = time.perf_counter()
+        try:
+            detections = self.model.detect(img, self.score_threshold)
+        except Exception as exc:  # 模型输入尺寸不符等，关闭识别并提示
+            self.enabled = False
+            self.message = f"YOLO 推理失败: {exc}"
+            print(f"[YOLO] !! {self.message}")
+            return []
+        elapsed_ms = (time.perf_counter() - start) * 1000.0
+        self.detect_ms = (
+            self.detect_ms * 0.8 + elapsed_ms * 0.2
+            if self.detect_ms > 0.0 else elapsed_ms
+        )
+        return detections
+
+    def status_text(self) -> str:
+        if not self.enabled:
+            base = "YOLO: OFF (v: toggle)"
+            return f"{base}  {self.message}" if self.message else base
+        return f"YOLO: ON  det={self.detect_ms:.1f}ms  score={self.score_threshold:.2f}"
+
+
+# --------------------------------------------------------------------------- #
 # 主流程
 # --------------------------------------------------------------------------- #
 def main() -> int:
@@ -624,6 +723,10 @@ def main() -> int:
     parser.add_argument(
         "--video-dir", type=Path, default=DEFAULT_VIDEO_DIR, help="视频保存目录（仅 --video 时生效）"
     )
+    parser.add_argument(
+        "--config", type=Path, default=DEFAULT_CONFIG,
+        help="sentry_xbh.yaml 路径（v 识别使用的模型/阈值/ROI 配置）",
+    )
     args = parser.parse_args()
 
     out_dir = make_output_dir(args.out_dir)
@@ -632,6 +735,7 @@ def main() -> int:
         f"相机参数: {CAMERA_CONFIG['camera_name']} vid_pid={CAMERA_CONFIG['vid_pid']} "
         f"曝光={args.exposure}ms 增益={args.gain}"
     )
+    print(f"识别配置: {args.config}（按 v 开启/关闭视觉识别）")
 
     video_recorder = None
     if args.video:
@@ -641,11 +745,12 @@ def main() -> int:
 
     sdk_lib = args.sdk_lib if args.sdk_lib is not None else default_sdk_lib()
     camera = HikRobotCamera(args.exposure, args.gain, args.frame_rate, sdk_lib)
+    recognizer = VisionRecognizer(args.config)
 
     if video_recorder is None:
-        window = "Hikrobot Camera (p: save, q/ESC: quit)"
+        window = "Hikrobot Camera (p: save, v: yolo, q/ESC: quit)"
     else:
-        window = "Hikrobot Camera (p: rec, q/ESC: quit)"
+        window = "Hikrobot Camera (p: rec, v: yolo, q/ESC: quit)"
     fps, last_time, frames = 0.0, time.time(), 0
 
     try:
@@ -668,7 +773,12 @@ def main() -> int:
             if video_recorder is not None:
                 video_recorder.write(img)
 
+            # 识别在原始图像上进行，绘制只改动 display 副本，p 保存/录像仍是原始图像
+            detections = recognizer.detect(img)
             display = to_display(img).copy()
+            if detections:
+                display_scale = display.shape[1] / float(img.shape[1])
+                XbhYoloPose.draw(display, detections, display_scale)
             cv2.putText(
                 display,
                 f"FPS {fps:.1f}  {img.shape[1]}x{img.shape[0]}",
@@ -679,7 +789,7 @@ def main() -> int:
                 2,
             )
             if video_recorder is not None and video_recorder.recording:
-                hint, hint_color = "p: stop rec   q/ESC: quit", (0, 0, 255)
+                hint, hint_color = "p: stop rec   v: yolo   q/ESC: quit", (0, 0, 255)
                 cv2.circle(display, (display.shape[1] - 30, 26), 12, (0, 0, 255), -1)
                 cv2.putText(
                     display,
@@ -690,18 +800,33 @@ def main() -> int:
                     (0, 0, 255),
                     2,
                 )
+                status_y = 150
             elif video_recorder is not None:
-                hint, hint_color = "p: start rec   q/ESC: quit", (0, 255, 0)
+                hint, hint_color = "p: start rec   v: yolo   q/ESC: quit", (0, 255, 0)
+                status_y = 90
             else:
-                hint, hint_color = "p: save   q/ESC: quit", (0, 255, 0)
+                hint, hint_color = "p: save   v: yolo   q/ESC: quit", (0, 255, 0)
+                status_y = 90
             cv2.putText(
                 display, hint, (10, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.8, hint_color, 2
+            )
+            status_color = (0, 255, 0) if recognizer.enabled else (150, 150, 150)
+            cv2.putText(
+                display,
+                recognizer.status_text(),
+                (10, status_y),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.7,
+                status_color,
+                2,
             )
             cv2.imshow(window, display)
 
             key = cv2.waitKey(1) & 0xFF
             if key in (ord("q"), 27):
                 break
+            if key == ord("v"):
+                recognizer.toggle()
             if key == ord("p"):
                 if video_recorder is None:
                     try:

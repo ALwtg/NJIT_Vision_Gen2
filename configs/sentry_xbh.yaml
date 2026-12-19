@@ -20,8 +20,8 @@ xbh_input_height: 544
 xbh_class_num: 1
 xbh_kpt_num: 4
 xbh_kpt_values: 3
-# 模型关键点原始顺序：0 灯条左上角、1 灯条左下角、2 灯条右上角、3 灯条右下角
-# 该索引把模型顺序映射成 Armor/Solver 要求的 左上、右上、右下、左下
+# 模型关键点原始顺序：0 左灯条上端中点、1 左灯条下端中点、2 右灯条上端中点、3 右灯条下端中点
+# 该索引把模型顺序映射成 Armor/Solver 要求的 左上、右上、右下、左下（灯条端部中点，直接作为 PnP 物点）
 xbh_kpt_indices: [0, 2, 3, 1]
 # 关键点可见度门限（visibility 低于该值的检测直接丢弃，0 表示不过滤）
 xbh_kpt_visibility_threshold: 0.0
@@ -32,6 +32,11 @@ xbh_nms_threshold: 0.3
 xbh_armor_color: "blue" # 仅作判色兜底：判色框无效/无发光像素时才用该值（正常颜色由下方 xbh_color_* 传统视觉判色给出）
 xbh_armor_name: "sentry" # 模型不分编号，暂按哨兵处理（priority/robot 参数走 sentry 分支）
 
+#####-----装甲板实测尺寸（Solver PnP 物点：{0, ±W/2, ±L/2}，对应灯条上下端中点）-----#####
+# 新模型输出为灯条端部中点，请在此填写实测值（单位 mm）；缺键或 <=0 时回退 40mm / 125mm
+xbh_lightbar_height_mm: 40.0 # 单根灯条高度（上下端中点距离，左右灯条等高）
+xbh_armor_width_mm: 125.0 # 左右灯条中心距（两灯条中点连线距离）
+
 #####-----装甲板传统视觉判色（裁剪检测框 + 红蓝通道差分打分）-----#####
 # 打分规则：blue += max(0, B - max(R,G))，red += max(0, R - max(B,G))，总分高的一侧即该装甲板颜色
 # 判色必然启用，无开关；以下 4 项仅影响哪些像素参与统计（均为可选键，缺省用下面这组默认值）
@@ -39,7 +44,7 @@ xbh_color_min_brightness: 90 # 像素最大通道门限（0~255），低于该�
 xbh_color_min_saturation: 0.30 # 饱和度门限 (max-min)/max，表示颜色纯度，越纯的颜色该值越大，低于该值的像素不参与打分
 xbh_color_stride: 1 # 采样步长，1 表示逐像素；框很大时可设 2~3 降低耗时
 xbh_color_shrink: 1 # 检测框向内收缩的像素数，避免框边缘混入背景
-xbh_big_armor_ratio: 100.0 # 本赛季只有一种装甲板尺寸（灯条40mm/中心距125mm，真值 ratio≈3.13），统一判为 small
+xbh_big_armor_ratio: 100.0 # 本赛季只有一种装甲板尺寸（真值 ratio = 中心距/灯条高度 = xbh_armor_width_mm / xbh_lightbar_height_mm，默认≈3.13），统一判为 small
 xbh_debug: true # 主相机检测可视化（imshow "xbh detection"）
 
 #####-----ROI-----#####

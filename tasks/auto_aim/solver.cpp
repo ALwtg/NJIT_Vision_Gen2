@@ -9,22 +9,22 @@
 
 namespace auto_aim
 {
-constexpr double LIGHTBAR_LENGTH = 40e-3;  // m，单根灯条长度
-// 两灯条中心距（关键点位于灯条上下端点，物点 ±W/2 应与关键点位置一致）
-constexpr double SMALL_ARMOR_WIDTH = 125e-3;  // m
-// 本赛季只有一种装甲板尺寸，不再区分大小装甲板
-constexpr double BIG_ARMOR_WIDTH = SMALL_ARMOR_WIDTH;  // m
+namespace
+{
+// 缺省装甲板尺寸（m）：单根灯条高度 / 两灯条中心距
+constexpr double kDefaultLightbarHeight = 40e-3;
+constexpr double kDefaultArmorWidth = 125e-3;
 
-const std::vector<cv::Point3f> BIG_ARMOR_POINTS{
-  {0, BIG_ARMOR_WIDTH / 2, LIGHTBAR_LENGTH / 2},
-  {0, -BIG_ARMOR_WIDTH / 2, LIGHTBAR_LENGTH / 2},
-  {0, -BIG_ARMOR_WIDTH / 2, -LIGHTBAR_LENGTH / 2},
-  {0, BIG_ARMOR_WIDTH / 2, -LIGHTBAR_LENGTH / 2}};
-const std::vector<cv::Point3f> SMALL_ARMOR_POINTS{
-  {0, SMALL_ARMOR_WIDTH / 2, LIGHTBAR_LENGTH / 2},
-  {0, -SMALL_ARMOR_WIDTH / 2, LIGHTBAR_LENGTH / 2},
-  {0, -SMALL_ARMOR_WIDTH / 2, -LIGHTBAR_LENGTH / 2},
-  {0, SMALL_ARMOR_WIDTH / 2, -LIGHTBAR_LENGTH / 2}};
+// 物点顺序：左上、右上、右下、左下，对应灯条上下端中点
+std::vector<cv::Point3f> make_armor_points(double armor_width, double lightbar_height)
+{
+  return {
+    {0, armor_width / 2, lightbar_height / 2},
+    {0, -armor_width / 2, lightbar_height / 2},
+    {0, -armor_width / 2, -lightbar_height / 2},
+    {0, armor_width / 2, -lightbar_height / 2}};
+}
+}  // namespace
 
 Solver::Solver(const std::string & config_path) : R_gimbal2world_(Eigen::Matrix3d::Identity())
 {
@@ -43,6 +43,23 @@ Solver::Solver(const std::string & config_path) : R_gimbal2world_(Eigen::Matrix3
   Eigen::Matrix<double, 1, 5> distort_coeffs(distort_coeffs_data.data());
   cv::eigen2cv(camera_matrix, camera_matrix_);
   cv::eigen2cv(distort_coeffs, distort_coeffs_);
+
+  // 实测装甲板尺寸（yaml 单位 mm），缺键或非法值回退默认尺寸
+  double lightbar_height_mm = kDefaultLightbarHeight * 1e3;
+  double armor_width_mm = kDefaultArmorWidth * 1e3;
+  if (yaml["xbh_lightbar_height_mm"])
+    lightbar_height_mm = yaml["xbh_lightbar_height_mm"].as<double>();
+  if (yaml["xbh_armor_width_mm"]) armor_width_mm = yaml["xbh_armor_width_mm"].as<double>();
+  if (lightbar_height_mm <= 0.0) lightbar_height_mm = kDefaultLightbarHeight * 1e3;
+  if (armor_width_mm <= 0.0) armor_width_mm = kDefaultArmorWidth * 1e3;
+
+  // 本赛季只有一种装甲板尺寸，大小装甲板共用同一组物点
+  small_armor_points_ = make_armor_points(armor_width_mm * 1e-3, lightbar_height_mm * 1e-3);
+  big_armor_points_ = small_armor_points_;
+
+  tools::logger()->info(
+    "[solver] armor size: lightbar {:.1f} mm, width {:.1f} mm", lightbar_height_mm,
+    armor_width_mm);
 }
 
 Eigen::Matrix3d Solver::R_gimbal2world() const { return R_gimbal2world_; }
@@ -57,7 +74,7 @@ void Solver::set_R_gimbal2world(const Eigen::Quaterniond & q)
 void Solver::solve(Armor & armor) const
 {
   const auto & object_points =
-    (armor.type == ArmorType::big) ? BIG_ARMOR_POINTS : SMALL_ARMOR_POINTS;
+    (armor.type == ArmorType::big) ? big_armor_points_ : small_armor_points_;
 
   cv::Vec3d rvec, tvec;
   cv::solvePnP(
@@ -124,7 +141,7 @@ std::vector<cv::Point2f> Solver::reproject_armor(
 
   // reproject
   std::vector<cv::Point2f> image_points;
-  const auto & object_points = (type == ArmorType::big) ? BIG_ARMOR_POINTS : SMALL_ARMOR_POINTS;
+  const auto & object_points = (type == ArmorType::big) ? big_armor_points_ : small_armor_points_;
   cv::projectPoints(object_points, rvec, tvec, camera_matrix_, distort_coeffs_, image_points);
   return image_points;
 }
@@ -133,7 +150,7 @@ double Solver::oupost_reprojection_error(Armor armor, const double & pitch)
 {
   // solve
   const auto & object_points =
-    (armor.type == ArmorType::big) ? BIG_ARMOR_POINTS : SMALL_ARMOR_POINTS;
+    (armor.type == ArmorType::big) ? big_armor_points_ : small_armor_points_;
 
   cv::Vec3d rvec, tvec;
   cv::solvePnP(
