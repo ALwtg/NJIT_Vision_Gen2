@@ -22,6 +22,9 @@ Decider::Decider(const std::string & config_path) : count_(0)
   enemy_color_ =
     (yaml["enemy_color"].as<std::string>() == "red") ? auto_aim::Color::red : auto_aim::Color::blue;
   mode_ = yaml["mode"].as<double>();
+  // 置信度门限与识别侧的分数门限统一到同一 yaml 键，避免两处门限不一致导致检测被静默丢弃
+  if (yaml["main_xbh_score_threshold"])
+    min_confidence_ = yaml["main_xbh_score_threshold"].as<double>();
 }
 
 /////////重载 三个usb相机///////////////
@@ -264,7 +267,9 @@ Eigen::Vector2d Decider::delta_angle(
 bool Decider::armor_filter(std::list<auto_aim::Armor> & armors)
 {
   if (armors.empty()) return true;
-  armors.remove_if([](const auto_aim::Armor & a) {return a.confidence < 0.85; });  // 低于 0.7 的识别结果丢弃});
+  // 低于 yaml 的 main_xbh_score_threshold（默认 0.7）的识别结果丢弃
+  armors.remove_if(
+    [&](const auto_aim::Armor & a) { return a.confidence < min_confidence_; });
   // 过滤非敌方装甲板
   armors.remove_if([&](const auto_aim::Armor & a) { return a.color != enemy_color_; });
   // 25赛季没有5号装甲板

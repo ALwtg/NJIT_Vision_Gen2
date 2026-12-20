@@ -431,6 +431,19 @@ void XbhYolo11Pose::draw_debug(
 
   cv::resize(detection, detection, {}, 0.5, 0.5);
 
+  // 四个关键点（灯条端部中点，0~3 = 左上/右上/右下/左下）：实心圆点 + 序号。
+  // 放在 resize 之后绘制，避免 0.5 缩放把圆点和字号一起缩小
+  for (const auto & armor : armors) {
+    for (std::size_t i = 0; i < armor.points.size(); ++i) {
+      const cv::Point pt(
+        static_cast<int>(std::lround(armor.points[i].x * 0.5)),
+        static_cast<int>(std::lround(armor.points[i].y * 0.5)));
+      cv::circle(detection, pt, 4, {0, 255, 0}, -1);
+      tools::draw_text(
+        detection, std::to_string(i), pt + cv::Point(6, -6), {0, 255, 0}, 0.45, 1);
+    }
+  }
+
   // 按钮画在缩放后的显示图上，鼠标回调拿到的坐标与之一致，无需再做缩放换算
   draw_debug_button(detection);
 

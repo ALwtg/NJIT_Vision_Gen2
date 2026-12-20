@@ -629,7 +629,9 @@ class XbhYoloPose:
         output = self.net.forward()
         if output.ndim < 2:
             return []
-        out = output[output.ndim - 2:]
+        # 取最后两维 [channels, anchors]：cv2.dnn 输出形如 [1, channels, anchors]，
+        # 若写成 output[output.ndim - 2:] 会从第 0 轴切片，batch=1 时得到空数组、检测恒为空
+        out = output.reshape(output.shape[-2], output.shape[-1])
 
         # 维度对齐成 [anchors, channels]
         expected = 4 + class_num + kpt_num * int(self.static["xbh_kpt_values"])

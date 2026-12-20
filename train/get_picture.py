@@ -17,7 +17,7 @@
 相机参数（曝光 / 增益 / vid_pid）直接写死在 CAMERA_CONFIG 中，不再读 configs/camera.yaml。
 
 用法：
-    python3 train/get_picture.py
+    taskset -c 0-3 python3 train/get_picture.py
     python3 train/get_picture.py --out-dir /tmp/pics
     python3 train/get_picture.py --exposure 2.0 --gain 10.0
     python3 train/get_picture.py --config configs/sentry_xbh.yaml
