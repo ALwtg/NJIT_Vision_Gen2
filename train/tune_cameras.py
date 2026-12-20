@@ -33,7 +33,7 @@ YOLO 装甲板识别（按 y 开关，默认关）
 
 用法
 ----
-    python3 train/tune_cameras.py                     # 调参，按 s 保存（不退出，可反复保存），q 退出
+    taskset -c 0-3 python3 train/tune_cameras.py                     # 调参，按 s 保存（不退出，可反复保存），q 退出
     python3 train/tune_cameras.py --dry-run           # 只调不写盘
     python3 train/tune_cameras.py --probe             # 不开窗，逐个相机试开+读帧+打印参数
     python3 train/tune_cameras.py --no-hik            # 不加载海康工业相机（无 MVS SDK 时用）
@@ -189,6 +189,12 @@ YOLO_SLIDERS = (
 # 滑条 Param 的 prop 字段在 YOLO 滑条里复用为 yaml 键模板（非 cv2 属性）
 YOLO_PARAMS = [Param(name, key_tpl, lo, hi, step, cn)
                for name, cn, key_tpl, lo, hi, step in YOLO_SLIDERS]
+# 判色参数旁的 0/1 预览开关：参数 key -> (开关 id, 滑条标题)，仅在界面生效、不写回 yaml
+VIS_SWITCHES = {
+    "xbh_color_min_brightness": ("brightness", "亮度筛选效果(0=关 1=开)"),
+    "xbh_color_min_saturation": ("saturation", "饱和度筛选效果(0=关 1=开)"),
+    "xbh_color_shrink": ("shrink", "边框内缩效果(0=关 1=开)"),
+}
 
 
 # --------------------------------------------------------------------------- #
@@ -502,6 +508,42 @@ class HikCamera:
 # --------------------------------------------------------------------------- #
 # YOLO 识别（cv2.dnn 复刻 xbh_yolo11_pose.cpp + armor_color.cpp）
 # --------------------------------------------------------------------------- #
+def brightness_mask(bgr: np.ndarray, min_brightness: int) -> np.ndarray:
+    """亮度筛选掩码：像素最大通道 max(B,G,R) >= 最低亮度。"""
+    return bgr.max(axis=2) >= int(min_brightness)
+
+
+def saturation_mask(bgr: np.ndarray, min_saturation: float) -> np.ndarray:
+    """饱和度筛选掩码：像素饱和度 (max-min)/max >= 最低饱和度。"""
+    max_c = bgr.max(axis=2).astype(np.float32)
+    min_c = bgr.min(axis=2).astype(np.float32)
+    sat = np.divide(max_c - min_c, max_c, out=np.zeros_like(max_c), where=max_c > 0)
+    return sat >= float(min_saturation)
+
+
+def tint_mask(canvas: np.ndarray, mask: np.ndarray, color, alpha: float = 0.55) -> None:
+    """把 mask 为 True 的像素向 color 混色（其余像素不变），用于判色筛选预览。"""
+    if mask.size == 0 or not bool(mask.any()):
+        return
+    target = np.asarray(color, dtype=np.float32)
+    pixels = canvas[mask].astype(np.float32)
+    canvas[mask] = np.clip(pixels * (1.0 - alpha) + target * alpha + 0.5, 0, 255).astype(np.uint8)
+
+
+def draw_shrink_boxes(canvas: np.ndarray, detections: list, shrink: int, scale: float) -> None:
+    """在检测框内画出四边各收缩 shrink 像素后的判色取样区（橙色），用于核对内缩参数。"""
+    for det in detections:
+        left, top, box_w, box_h = det["box"]
+        inner_w, inner_h = box_w - 2 * shrink, box_h - 2 * shrink
+        if inner_w <= 0 or inner_h <= 0:
+            continue
+        x0 = int(round((left + shrink) * scale))
+        y0 = int(round((top + shrink) * scale))
+        x1 = int(round((left + shrink + inner_w) * scale))
+        y1 = int(round((top + shrink + inner_h) * scale))
+        cv2.rectangle(canvas, (x0, y0), (x1, y1), (0, 165, 255), 1)
+
+
 class ArmorColorClassifier:
     """复刻 tasks/auto_aim/armor_color.cpp：裁剪检测框后按红蓝通道差分打分判色。"""
 
@@ -523,16 +565,14 @@ class ArmorColorClassifier:
         x1, y1 = min(img_w, x + w), min(img_h, y + h)
         if x1 <= x0 or y1 <= y0:
             return 0.0, 0.0, 0
-        patch = bgr[y0:y1:self.stride, x0:x1:self.stride].astype(np.int32)
-        b, g, r = patch[..., 0], patch[..., 1], patch[..., 2]
-        max_c = np.maximum(np.maximum(b, g), r)
-        min_c = np.minimum(np.minimum(b, g), r)
-        sat = np.where(max_c > 0, (max_c - min_c) / np.maximum(max_c, 1), 0.0)
-        mask = (max_c >= self.min_brightness) & (sat >= self.min_saturation)
-        b, g, r = b[mask], g[mask], r[mask]
-        samples = int(b.size)
+        patch = bgr[y0:y1:self.stride, x0:x1:self.stride]
+        mask = (brightness_mask(patch, self.min_brightness)
+                & saturation_mask(patch, self.min_saturation))
+        pixels = patch[mask].astype(np.int32)
+        samples = int(pixels.shape[0])
         if samples == 0:
             return 0.0, 0.0, 0
+        b, g, r = pixels[..., 0], pixels[..., 1], pixels[..., 2]
         blue = float(np.maximum(0, b - np.maximum(r, g)).sum())
         red = float(np.maximum(0, r - np.maximum(b, g)).sum())
         return red, blue, samples
@@ -937,6 +977,9 @@ class Session:
         # HUD 中文渲染 + 滑条实际标题（中文标题不被后端接受时回退键名）
         self.text_renderer = CanvasTextRenderer()
         self.trackbar_names = {}
+        # 判色预览开关（仅界面显示，不参与 dirty / yaml 写回）
+        self.visual_toggles = {sid: False for sid, _ in VIS_SWITCHES.values()}
+        self.switch_names = {}
         if not self.text_renderer.supports_cjk:
             print("[HUD] 未找到 Pillow 或系统中文字体（如 fonts-noto-cjk），"
                   "画面参数将只显示英文键名；滑条标题仍显示中文")
@@ -1039,26 +1082,40 @@ class Session:
             cv2.createTrackbar(name, WINDOW, pos, max_pos, lambda _v: None)
         self.trackbar_names[param.key] = name
 
+    def _add_switch(self, sid: str, title: str) -> None:
+        """在对应参数滑条旁创建 0/1 预览开关（非 ASCII 标题不被接受时回退英文）。"""
+        pos = int(self.visual_toggles.get(sid, False))
+        name = title
+        try:
+            cv2.createTrackbar(name, WINDOW, pos, 1, lambda _v: None)
+        except cv2.error:
+            name = f"preview_{sid}(0=off 1=on)"
+            cv2.createTrackbar(name, WINDOW, pos, 1, lambda _v: None)
+        self.switch_names[sid] = name
+
     def rebuild_trackbars(self) -> None:
         if self._window_ready:  # 窗口还没建时 destroyWindow 会刷一条 GTK 报错，这里跳过
             cv2.destroyWindow(WINDOW)
         cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
         self._window_ready = True
-        cv2.resizeWindow(WINDOW, 900, 560)
+        cv2.resizeWindow(WINDOW, 900, 680)
         values = self.values()
         self.last_pos = {}
         self.trackbar_names = {}
+        self.switch_names = {}
         for param in self.params():
             pos = param.pos_of(values[param.key])
             self.last_pos[param.key] = pos
             self._add_trackbar(param, pos, int(round((param.hi - param.lo) / param.step)))
-        # YOLO 识别滑条（score 门限按当前相机来源取对应 yaml 键）
+        # YOLO 识别滑条（score 门限按当前相机来源取对应 yaml 键）；三个判色参数后紧跟 0/1 预览开关
         for param in YOLO_PARAMS:
             key = self.yolo_value_key(param)
             pos = param.pos_of(self.yolo_values[key])
             self.last_pos[key] = pos
             self._add_trackbar(param, pos, int(round((param.hi - param.lo) / param.step)),
                                label_key=key)
+            if param.key in VIS_SWITCHES:
+                self._add_switch(*VIS_SWITCHES[param.key])
 
     def poll_trackbars(self) -> None:
         values = self.values()
@@ -1081,6 +1138,10 @@ class Session:
             self.last_pos[key] = pos
             self.yolo_values[key] = param.value_of(pos)
             self.dirty = True
+        for sid, name in self.switch_names.items():
+            pos = cv2.getTrackbarPos(name, WINDOW)
+            if pos >= 0:
+                self.visual_toggles[sid] = bool(pos)
 
     def apply_one(self, param: Param, value) -> None:
         if self.current == HIK:
@@ -1127,8 +1188,19 @@ class Session:
             self.rebuild_trackbars()
 
     # ---------------------------- 绘制 ---------------------------- #
+    def draw_color_preview(self, canvas: np.ndarray) -> None:
+        """判色筛选预览：整幅画面中通过亮度/饱和度门限的像素分别染绿/染黄，其余不变。"""
+        if self.visual_toggles.get("brightness"):
+            tint_mask(canvas, brightness_mask(canvas, self.yolo_values["xbh_color_min_brightness"]),
+                      (0, 255, 0))
+        if self.visual_toggles.get("saturation"):
+            tint_mask(canvas, saturation_mask(canvas, self.yolo_values["xbh_color_min_saturation"]),
+                      (0, 255, 255))
+
     def render(self) -> np.ndarray:
         frame = self.hik.read() if self.current == HIK else self.usb.read()
+        detections = []
+        scale = 1.0
         if frame is None:
             canvas = np.zeros((420, 900, 3), np.uint8)
             cv2.putText(canvas, "NO IMAGE", (30, 160), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 0, 255), 2)
@@ -1146,11 +1218,18 @@ class Session:
             if self.yolo_on and self.yolo is not None:
                 try:
                     detections = self.yolo.detect(frame, self.yolo_score())
-                    XbhYoloPose.draw(canvas, detections, scale)
                 except Exception as exc:  # 模型输入尺寸不符等，关闭识别并提示
                     self.yolo_on = False
+                    detections = []
                     self.message = f"YOLO 推理失败：{exc}"
                     print(f"[YOLO] !! {self.message}")
+            # 判色筛选预览叠在画面上（不依赖 YOLO），再画检测框 / 关键点 / 内缩框
+            self.draw_color_preview(canvas)
+            if detections:
+                XbhYoloPose.draw(canvas, detections, scale)
+                if self.visual_toggles.get("shrink"):
+                    draw_shrink_boxes(canvas, detections,
+                                      int(self.yolo_values["xbh_color_shrink"]), scale)
 
         h, w = canvas.shape[:2]
         lines = [
@@ -1171,6 +1250,17 @@ class Session:
         lines.extend((text, (180, 200, 255))
                      for text in pack_text_lines(self.text_renderer, yolo_items,
                                                  w - 16, HUD_FONT_SCALE))
+        if self.visual_toggles.get("brightness"):
+            lines.append(("绿=通过亮度筛选的像素（其余保持原样）", (0, 255, 0)))
+        if self.visual_toggles.get("saturation"):
+            lines.append(("黄=通过饱和度筛选的像素（其余保持原样）", (0, 255, 255)))
+        if self.visual_toggles.get("shrink"):
+            if detections:
+                lines.append((f"橙框=检测框内缩 {int(self.yolo_values['xbh_color_shrink'])}px "
+                              f"后的判色取样区", (0, 165, 255)))
+            else:
+                lines.append(("边框内缩预览：需按 y 开启 YOLO 识别并检出装甲板后显示橙框",
+                              (0, 165, 255)))
         if self.dirty:
             lines.append(("● 有未保存修改（按 s 写回，按 q 退出）", (0, 200, 255)))
         if self.notice_text and time.time() < self.notice_until:
