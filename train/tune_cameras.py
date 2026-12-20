@@ -51,6 +51,7 @@ YOLO 装甲板识别（按 y 开关，默认关）
 from __future__ import annotations
 
 import argparse
+import glob
 import os
 import re
 import sys
@@ -69,6 +70,7 @@ HIK = "hikrobot"
 HIK_LABEL = "hikrobot（工业相机）"
 CAMERA_KEYS = {ord("1"): "left", ord("2"): "right", ord("3"): "back", ord("4"): HIK}
 WINDOW = "tune_cameras"
+HUD_FONT_SCALE = 0.55
 
 # 每个 USB 角色写回 usb_camera_params.<角色> 的键，必须与 io/usbcamera/usbcamera.cpp 读取的键一致
 USB_KEYS = (
@@ -92,9 +94,10 @@ USB_NUMERIC_GLOBAL = ("image_width", "image_height", "usb_frame_rate", "usb_expo
 class Param:
     """一个可调参数：key = yaml 键名，prop = cv2 属性（USB）或 MVS 属性名（工业相机）。"""
 
-    def __init__(self, key, prop, lo, hi, step):
+    def __init__(self, key, prop, lo, hi, step, cn=""):
         self.key = key
         self.prop = prop      # USB: cv2.CAP_PROP_*；工业相机: MVS 属性名字符串
+        self.cn = cn          # 中文名称，用于 HUD 参数行与滑条标题
         self.lo = lo
         self.hi = hi
         self.step = step
@@ -114,19 +117,24 @@ class Param:
     def fmt(self, value) -> str:
         return f"{value:{'d' if self.integer else '.2f'}}"
 
+    def label(self, key: str | None = None) -> str:
+        """显示名称：中文(键名)；key 可传入实际 yaml 键（如 main_/usb_ 分数门限）。"""
+        name = self.key if key is None else key
+        return f"{self.cn}({name})" if self.cn else name
+
 
 USB_PARAMS = [
-    Param("usb_exposure", cv2.CAP_PROP_EXPOSURE, 1, 2000, 1),
-    Param("usb_gamma", cv2.CAP_PROP_GAMMA, 1, 400, 1),
-    Param("usb_gain", cv2.CAP_PROP_GAIN, 0, 255, 1),
-    Param("usb_brightness", cv2.CAP_PROP_BRIGHTNESS, -128, 127, 1),
-    Param("usb_contrast", cv2.CAP_PROP_CONTRAST, 0, 255, 1),
-    Param("usb_saturation", cv2.CAP_PROP_SATURATION, 0, 255, 1),
+    Param("usb_exposure", cv2.CAP_PROP_EXPOSURE, 1, 2000, 1, "曝光时间"),
+    Param("usb_gamma", cv2.CAP_PROP_GAMMA, 1, 400, 1, "伽马"),
+    Param("usb_gain", cv2.CAP_PROP_GAIN, 0, 255, 1, "增益"),
+    Param("usb_brightness", cv2.CAP_PROP_BRIGHTNESS, -128, 127, 1, "亮度"),
+    Param("usb_contrast", cv2.CAP_PROP_CONTRAST, 0, 255, 1, "对比度"),
+    Param("usb_saturation", cv2.CAP_PROP_SATURATION, 0, 255, 1, "饱和度"),
 ]
 
 HIK_PARAMS = [
-    Param("exposure_ms", "ExposureTime", 0.1, 50.0, 0.1),
-    Param("gain", "Gain", 0.0, 30.0, 0.1),
+    Param("exposure_ms", "ExposureTime", 0.1, 50.0, 0.1, "曝光时间"),
+    Param("gain", "Gain", 0.0, 30.0, 0.1, "增益"),
 ]
 
 # YOLO 模型结构参数默认值（与 tasks/auto_aim/yolos/xbh_yolo11_pose.cpp 一致；yaml 缺键时兜底）
@@ -168,18 +176,19 @@ YOLO_TUNABLE_KEYS = (
     "xbh_color_shrink",
 )
 
-# (滑条名, yaml 键模板, lo, hi, step)；{source} 按当前相机来源替换成 main / usb
+# (滑条名, 中文名, yaml 键模板, lo, hi, step)；{source} 按当前相机来源替换成 main / usb
 YOLO_SLIDERS = (
-    ("xbh_score_threshold", "{source}_xbh_score_threshold", 0.0, 1.0, 0.01),
-    ("xbh_nms_threshold", "xbh_nms_threshold", 0.0, 1.0, 0.01),
-    ("xbh_kpt_visibility_threshold", "xbh_kpt_visibility_threshold", 0.0, 1.0, 0.02),
-    ("xbh_color_min_brightness", "xbh_color_min_brightness", 0, 255, 1),
-    ("xbh_color_min_saturation", "xbh_color_min_saturation", 0.0, 1.0, 0.02),
-    ("xbh_color_stride", "xbh_color_stride", 1, 8, 1),
-    ("xbh_color_shrink", "xbh_color_shrink", 0, 20, 1),
+    ("xbh_score_threshold", "分数门限", "{source}_xbh_score_threshold", 0.0, 1.0, 0.01),
+    ("xbh_nms_threshold", "NMS阈值", "xbh_nms_threshold", 0.0, 1.0, 0.01),
+    ("xbh_kpt_visibility_threshold", "关键点可见度阈值", "xbh_kpt_visibility_threshold", 0.0, 1.0, 0.02),
+    ("xbh_color_min_brightness", "判色最低亮度", "xbh_color_min_brightness", 0, 255, 1),
+    ("xbh_color_min_saturation", "判色最低饱和度", "xbh_color_min_saturation", 0.0, 1.0, 0.02),
+    ("xbh_color_stride", "判色抽样步长", "xbh_color_stride", 1, 8, 1),
+    ("xbh_color_shrink", "判色边框内缩", "xbh_color_shrink", 0, 20, 1),
 )
 # 滑条 Param 的 prop 字段在 YOLO 滑条里复用为 yaml 键模板（非 cv2 属性）
-YOLO_PARAMS = [Param(name, key_tpl, lo, hi, step) for name, key_tpl, lo, hi, step in YOLO_SLIDERS]
+YOLO_PARAMS = [Param(name, key_tpl, lo, hi, step, cn)
+               for name, cn, key_tpl, lo, hi, step in YOLO_SLIDERS]
 
 
 # --------------------------------------------------------------------------- #
@@ -746,6 +755,163 @@ class XbhYoloPose:
 
 
 # --------------------------------------------------------------------------- #
+# HUD 文本渲染（cv2.putText 只支持 ASCII，中文需借助 Pillow + 系统 CJK 字体）
+# --------------------------------------------------------------------------- #
+class CanvasTextRenderer:
+    """在 BGR 画布上绘制带黑描边的文字，支持中文。
+
+    优先用 Pillow + 系统中文字体渲染（支持中文）；缺少 Pillow 或中文字体时
+    回退 cv2.putText（此时 supports_cjk=False，调用方可退回英文键名）。
+    已渲染文本按内容/颜色缓存贴图，参数值不变时无需重复渲染。
+    """
+
+    FONT_CANDIDATES = (
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        "/usr/share/fonts/truetype/arphic/uming.ttc",
+        "C:/Windows/Fonts/msyh.ttc",
+        "C:/Windows/Fonts/simhei.ttf",
+        "C:/Windows/Fonts/simsun.ttc",
+    )
+    FONT_GLOBS = (
+        "/usr/share/fonts/**/*CJK*",
+        "/usr/share/fonts/**/*wqy*",
+        "C:/Windows/Fonts/*hei*",
+        "C:/Windows/Fonts/*song*",
+    )
+
+    def __init__(self):
+        self._pil = None
+        self._probe = None
+        self._font_path = self._find_font()
+        if self._font_path:
+            try:
+                from PIL import Image, ImageDraw, ImageFont
+                self._pil = (Image, ImageDraw, ImageFont)
+                self._probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+                # 旧版 Pillow 不支持 anchor / stroke_width 时直接关闭中文渲染，避免逐帧报错
+                font = ImageFont.truetype(self._font_path,
+                                          max(8, int(round(HUD_FONT_SCALE * 33))))
+                self._probe.textbbox((0, 0), "中", font=font, anchor="ls", stroke_width=2)
+            except Exception:
+                self._pil = None
+                self._probe = None
+        self.supports_cjk = self._pil is not None
+        self._font_cache = {}
+        self._mask_cache = {}
+
+    @classmethod
+    def _find_font(cls) -> str | None:
+        for candidate in cls.FONT_CANDIDATES:
+            if os.path.isfile(candidate):
+                return candidate
+        for pattern in cls.FONT_GLOBS:
+            try:
+                matches = sorted(glob.glob(pattern, recursive=True))
+            except OSError:
+                continue
+            if matches:
+                return matches[0]
+        return None
+
+    def _font(self, font_scale: float):
+        size = max(8, int(round(font_scale * 33)))
+        font = self._font_cache.get(size)
+        if font is None:
+            _, _, ImageFont = self._pil
+            try:
+                font = ImageFont.truetype(self._font_path, size)
+            except Exception:
+                return None
+            self._font_cache[size] = font
+        return font
+
+    @staticmethod
+    def _stroke(thickness: int) -> int:
+        return max(1, int(thickness) + 1)
+
+    def measure(self, text: str, font_scale: float) -> int:
+        """文本像素宽度（用于 HUD 参数行自动折行）。"""
+        if self.supports_cjk:
+            font = self._font(font_scale)
+            if font is not None:
+                bbox = self._probe.textbbox((0, 0), text, font=font, anchor="ls",
+                                            stroke_width=self._stroke(1))
+                return int(bbox[2] - bbox[0])
+        return int(cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, 1)[0][0])
+
+    def _mask(self, text: str, font_scale: float, color, thickness: int):
+        """渲染单行文字 RGBA 贴图并缓存，返回 (rgba, 相对基线左上偏移 dx, dy)。"""
+        key = (text, font_scale, tuple(color), int(thickness))
+        cached = self._mask_cache.get(key)
+        if cached is not None:
+            return cached
+        font = self._font(font_scale)
+        if font is None:
+            return None
+        Image, ImageDraw, _ = self._pil
+        stroke = self._stroke(thickness)
+        bbox = self._probe.textbbox((0, 0), text, font=font, anchor="ls", stroke_width=stroke)
+        w, h = max(1, int(bbox[2] - bbox[0])), max(1, int(bbox[3] - bbox[1]))
+        patch = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(patch)
+        b, g, r = (int(c) for c in color)
+        draw.text((-bbox[0], -bbox[1]), text, font=font, anchor="ls",
+                  fill=(r, g, b, 255), stroke_width=stroke, stroke_fill=(0, 0, 0, 255))
+        result = (np.asarray(patch, dtype=np.uint8), int(bbox[0]), int(bbox[1]))
+        if len(self._mask_cache) >= 512:
+            self._mask_cache.clear()
+        self._mask_cache[key] = result
+        return result
+
+    def draw(self, canvas: np.ndarray, text: str, org, font_scale: float,
+             color, thickness: int = 1) -> None:
+        """在 canvas 的 org（基线左端）画带黑描边的 text；不支持中文时回退 cv2.putText。"""
+        if not text:
+            return
+        mask = self._mask(text, font_scale, color, thickness) if self.supports_cjk else None
+        if mask is None:
+            cv2.putText(canvas, text, org, cv2.FONT_HERSHEY_SIMPLEX, font_scale,
+                        (0, 0, 0), thickness + 2)
+            cv2.putText(canvas, text, org, cv2.FONT_HERSHEY_SIMPLEX, font_scale,
+                        color, thickness)
+            return
+        rgba, dx, dy = mask
+        h, w = rgba.shape[:2]
+        x0, y0 = int(org[0]) + dx, int(org[1]) + dy
+        ch, cw = canvas.shape[:2]
+        cx0, cy0, cx1, cy1 = max(0, x0), max(0, y0), min(cw, x0 + w), min(ch, y0 + h)
+        if cx1 <= cx0 or cy1 <= cy0:
+            return
+        sub = rgba[cy0 - y0:cy1 - y0, cx0 - x0:cx1 - x0]
+        alpha = sub[..., 3:4].astype(np.float32) / 255.0
+        bgr = sub[..., 2::-1].astype(np.float32)
+        dst = canvas[cy0:cy1, cx0:cx1].astype(np.float32)
+        canvas[cy0:cy1, cx0:cx1] = np.clip(dst * (1.0 - alpha) + bgr * alpha + 0.5,
+                                           0, 255).astype(np.uint8)
+
+
+def pack_text_lines(renderer: CanvasTextRenderer, items: list, max_width: int,
+                    font_scale: float, sep: str = "   ") -> list:
+    """按渲染宽度把若干条参数文本折成多行，保证不超过 max_width（至少每行一条）。"""
+    sep_w = renderer.measure(sep, font_scale)
+    lines, current, width = [], [], 0
+    for item in items:
+        item_w = renderer.measure(item, font_scale)
+        if current and width + sep_w + item_w > max_width:
+            lines.append(sep.join(current))
+            current, width = [], 0
+        width = item_w if not current else width + sep_w + item_w
+        current.append(item)
+    if current:
+        lines.append(sep.join(current))
+    return lines
+
+
+# --------------------------------------------------------------------------- #
 # 调参会话
 # --------------------------------------------------------------------------- #
 class Session:
@@ -768,6 +934,12 @@ class Session:
         self.yolo_values = {key: cfg.yolo[key] for key in YOLO_TUNABLE_KEYS}
         self.yolo = None
         self.yolo_on = False
+        # HUD 中文渲染 + 滑条实际标题（中文标题不被后端接受时回退键名）
+        self.text_renderer = CanvasTextRenderer()
+        self.trackbar_names = {}
+        if not self.text_renderer.supports_cjk:
+            print("[HUD] 未找到 Pillow 或系统中文字体（如 fonts-noto-cjk），"
+                  "画面参数将只显示英文键名；滑条标题仍显示中文")
 
     def flash(self, text: str, seconds: float = 2.5) -> None:
         """在画面左上角短暂显示一条提示。"""
@@ -786,6 +958,12 @@ class Session:
             return HIK_LABEL
         path = self.cfg.usb_cameras.get(self.current, "(未在 usb_cameras 中绑定)")
         return f"{self.current}  <-  {path}"
+
+    def hud_label(self, param: Param, key: str | None = None) -> str:
+        """HUD 参数名称：可渲染中文时用 中文(键名)，否则只用键名（避免 putText 乱码）。"""
+        if self.text_renderer.supports_cjk:
+            return param.label(key)
+        return param.key if key is None else key
 
     # ---------------------------- YOLO 识别 ---------------------------- #
     def yolo_source(self) -> str:
@@ -850,6 +1028,17 @@ class Session:
         print(f"[切换] {self.title()}" + (f"  !! {self.message}" if self.message else ""))
 
     # ---------------------------- 滑条 ---------------------------- #
+    def _add_trackbar(self, param: Param, pos: int, max_pos: int,
+                      label_key: str | None = None) -> None:
+        """创建滑条，标题用 中文(键名)；后端不接受非 ASCII 标题时回退英文键名。"""
+        name = param.label(label_key)
+        try:
+            cv2.createTrackbar(name, WINDOW, pos, max_pos, lambda _v: None)
+        except cv2.error:
+            name = param.key if label_key is None else label_key
+            cv2.createTrackbar(name, WINDOW, pos, max_pos, lambda _v: None)
+        self.trackbar_names[param.key] = name
+
     def rebuild_trackbars(self) -> None:
         if self._window_ready:  # 窗口还没建时 destroyWindow 会刷一条 GTK 报错，这里跳过
             cv2.destroyWindow(WINDOW)
@@ -858,23 +1047,24 @@ class Session:
         cv2.resizeWindow(WINDOW, 900, 560)
         values = self.values()
         self.last_pos = {}
+        self.trackbar_names = {}
         for param in self.params():
             pos = param.pos_of(values[param.key])
             self.last_pos[param.key] = pos
-            cv2.createTrackbar(param.key, WINDOW, pos,
-                               int(round((param.hi - param.lo) / param.step)), lambda _v: None)
+            self._add_trackbar(param, pos, int(round((param.hi - param.lo) / param.step)))
         # YOLO 识别滑条（score 门限按当前相机来源取对应 yaml 键）
         for param in YOLO_PARAMS:
             key = self.yolo_value_key(param)
             pos = param.pos_of(self.yolo_values[key])
             self.last_pos[key] = pos
-            cv2.createTrackbar(param.key, WINDOW, pos,
-                               int(round((param.hi - param.lo) / param.step)), lambda _v: None)
+            self._add_trackbar(param, pos, int(round((param.hi - param.lo) / param.step)),
+                               label_key=key)
 
     def poll_trackbars(self) -> None:
         values = self.values()
         for param in self.params():
-            pos = cv2.getTrackbarPos(param.key, WINDOW)
+            name = self.trackbar_names.get(param.key, param.label())
+            pos = cv2.getTrackbarPos(name, WINDOW)
             if pos < 0 or pos == self.last_pos.get(param.key):
                 continue
             self.last_pos[param.key] = pos
@@ -884,7 +1074,8 @@ class Session:
             self.dirty = True
         for param in YOLO_PARAMS:
             key = self.yolo_value_key(param)
-            pos = cv2.getTrackbarPos(param.key, WINDOW)
+            name = self.trackbar_names.get(param.key, param.label(key))
+            pos = cv2.getTrackbarPos(name, WINDOW)
             if pos < 0 or pos == self.last_pos.get(key):
                 continue
             self.last_pos[key] = pos
@@ -942,8 +1133,8 @@ class Session:
             canvas = np.zeros((420, 900, 3), np.uint8)
             cv2.putText(canvas, "NO IMAGE", (30, 160), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 0, 255), 2)
             if self.message:
-                cv2.putText(canvas, self.message[:80], (30, 210),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 220, 255), 1)
+                self.text_renderer.draw(canvas, self.message[:80], (30, 210),
+                                        HUD_FONT_SCALE, (0, 220, 255), 1)
         else:
             scale = min(1.0, 900 / max(1, frame.shape[1]))
             if scale >= 1.0:
@@ -970,13 +1161,16 @@ class Session:
              (0, 255, 0) if self.yolo_on else (150, 150, 150)),
         ]
         values = self.values()
-        pairs = [f"{p.key}={p.fmt(values[p.key])}" for p in self.params()]
-        for i in range(0, len(pairs), 3):
-            lines.append(("   ".join(pairs[i:i + 3]), (200, 200, 200)))
-        yolo_pairs = [f"{p.key}={p.fmt(self.yolo_values[self.yolo_value_key(p)])}"
-                      for p in YOLO_PARAMS]
-        for i in range(0, len(yolo_pairs), 3):
-            lines.append(("   ".join(yolo_pairs[i:i + 3]), (180, 200, 255)))
+        # 参数行显示 中文(键名)=值，按画布宽度自动折行
+        camera_items = [f"{self.hud_label(p)}={p.fmt(values[p.key])}" for p in self.params()]
+        lines.extend((text, (200, 200, 200))
+                     for text in pack_text_lines(self.text_renderer, camera_items,
+                                                 w - 16, HUD_FONT_SCALE))
+        yolo_items = [f"{self.hud_label(p, self.yolo_value_key(p))}="
+                      f"{p.fmt(self.yolo_values[self.yolo_value_key(p)])}" for p in YOLO_PARAMS]
+        lines.extend((text, (180, 200, 255))
+                     for text in pack_text_lines(self.text_renderer, yolo_items,
+                                                 w - 16, HUD_FONT_SCALE))
         if self.dirty:
             lines.append(("● 有未保存修改（按 s 写回，按 q 退出）", (0, 200, 255)))
         if self.notice_text and time.time() < self.notice_until:
@@ -986,8 +1180,7 @@ class Session:
 
         y = 24
         for text, color in lines:
-            cv2.putText(canvas, text, (8, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 0), 3)
-            cv2.putText(canvas, text, (8, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 1)
+            self.text_renderer.draw(canvas, text, (8, y), HUD_FONT_SCALE, color, 1)
             y += 22
         if h < y:  # 画面太矮时补一块底板，保证文字不压到内容外
             pad = np.zeros((y - h + 4, w, 3), np.uint8)
