@@ -38,7 +38,7 @@ import numpy as np
 
 # 复用 train/tune_cameras.py 中已有的 yolo11-pose 识别与配置解析模块，避免维护两套实现
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from tune_cameras import Config, XbhYoloPose
+from tune_cameras import Config, XbhYoloPose, draw_shrink_boxes
 
 # --------------------------------------------------------------------------- #
 # 相机参数（写死，对应 configs/camera.yaml 中 hikrobot 的那一段）
@@ -779,6 +779,10 @@ def main() -> int:
             if detections:
                 display_scale = display.shape[1] / float(img.shape[1])
                 XbhYoloPose.draw(display, detections, display_scale)
+                if recognizer.cfg is not None:
+                    draw_shrink_boxes(
+                        display, detections,
+                        int(recognizer.cfg.yolo.get("xbh_color_shrink", 1)), display_scale)
             cv2.putText(
                 display,
                 f"FPS {fps:.1f}  {img.shape[1]}x{img.shape[0]}",

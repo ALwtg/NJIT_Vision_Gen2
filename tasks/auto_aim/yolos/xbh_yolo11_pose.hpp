@@ -59,7 +59,7 @@ private:
   Color armor_color_ = Color::blue;
   ArmorName armor_name_ = ArmorName::sentry;
 
-  // 传统视觉判色器：裁剪检测框，按红蓝通道差分打分取高分侧
+  // 传统视觉判色器：在四角点外接矩形（按 shrink 内缩/外扩）内按红蓝通道差分打分取高分侧
   ArmorColorClassifier color_classifier_;
   // 本赛季只有一种装甲板尺寸，兜底值取不可达，统一判为 small
   double big_armor_ratio_ = 100.0;

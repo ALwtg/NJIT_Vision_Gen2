@@ -21,7 +21,7 @@ YOLO 装甲板识别（按 y 开关，默认关）
   识别相关滑条（分数门限按当前相机来源取 main_/usb_xbh_score_threshold）：
       xbh_score_threshold / xbh_nms_threshold / xbh_kpt_visibility_threshold /
       xbh_color_min_brightness / xbh_color_min_saturation / xbh_color_stride /
-      xbh_color_shrink
+      xbh_color_shrink（正=内缩，负=外扩，范围 -100~100；判色基础框为四角点外接矩形）
 
 写回策略
 --------
@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import math
 import os
 import re
 import sys
@@ -184,7 +185,7 @@ YOLO_SLIDERS = (
     ("xbh_color_min_brightness", "判色最低亮度", "xbh_color_min_brightness", 0, 255, 1),
     ("xbh_color_min_saturation", "判色最低饱和度", "xbh_color_min_saturation", 0.0, 1.0, 0.02),
     ("xbh_color_stride", "判色抽样步长", "xbh_color_stride", 1, 8, 1),
-    ("xbh_color_shrink", "判色边框内缩", "xbh_color_shrink", 0, 20, 1),
+    ("xbh_color_shrink", "判色边框内缩/外扩", "xbh_color_shrink", -100, 100, 1),
 )
 # 滑条 Param 的 prop 字段在 YOLO 滑条里复用为 yaml 键模板（非 cv2 属性）
 YOLO_PARAMS = [Param(name, key_tpl, lo, hi, step, cn)
@@ -193,7 +194,7 @@ YOLO_PARAMS = [Param(name, key_tpl, lo, hi, step, cn)
 VIS_SWITCHES = {
     "xbh_color_min_brightness": ("brightness", "亮度筛选效果(0=关 1=开)"),
     "xbh_color_min_saturation": ("saturation", "饱和度筛选效果(0=关 1=开)"),
-    "xbh_color_shrink": ("shrink", "边框内缩效果(0=关 1=开)"),
+    "xbh_color_shrink": ("shrink", "边框内缩/外扩效果(0=关 1=开)"),
 }
 
 
@@ -530,36 +531,58 @@ def tint_mask(canvas: np.ndarray, mask: np.ndarray, color, alpha: float = 0.55) 
     canvas[mask] = np.clip(pixels * (1.0 - alpha) + target * alpha + 0.5, 0, 255).astype(np.uint8)
 
 
+# shrink 参数允许范围（正=内缩，负=外扩，与 C++ kColorShrinkMin / kColorShrinkMax 一致）
+COLOR_SHRINK_MIN = -100
+COLOR_SHRINK_MAX = 100
+
+
+def clamp_color_shrink(shrink) -> int:
+    """把判色边框内缩/外扩参数钳制到 [-100, 100]。"""
+    return max(COLOR_SHRINK_MIN, min(COLOR_SHRINK_MAX, int(shrink)))
+
+
+def keypoints_bounding_rect(points) -> tuple:
+    """四个关键点的外接矩形 (x, y, w, h)，floor(min) / ceil(max) 向外取整，与 C++ 一致。"""
+    xs = [float(p[0]) for p in points]
+    ys = [float(p[1]) for p in points]
+    x0, y0 = math.floor(min(xs)), math.floor(min(ys))
+    x1, y1 = math.ceil(max(xs)), math.ceil(max(ys))
+    return x0, y0, x1 - x0, y1 - y0
+
+
+def color_sampling_rect(box, shrink) -> tuple:
+    """对判色基础框应用内缩/外扩（正=内缩，负=外扩），返回取样框 (x, y, w, h)。"""
+    x, y, w, h = (int(v) for v in box)
+    s = clamp_color_shrink(shrink)
+    return x + s, y + s, w - 2 * s, h - 2 * s
+
+
 def draw_shrink_boxes(canvas: np.ndarray, detections: list, shrink: int, scale: float) -> None:
-    """在检测框内画出四边各收缩 shrink 像素后的判色取样区（橙色），用于核对内缩参数。"""
+    """在四个关键点外接矩形上应用内缩/外扩后画出橙色判色取样框，用于核对参数。"""
     for det in detections:
-        left, top, box_w, box_h = det["box"]
-        inner_w, inner_h = box_w - 2 * shrink, box_h - 2 * shrink
-        if inner_w <= 0 or inner_h <= 0:
+        left, top, box_w, box_h = color_sampling_rect(
+            keypoints_bounding_rect(det["points"]), shrink)
+        if box_w <= 0 or box_h <= 0:
             continue
-        x0 = int(round((left + shrink) * scale))
-        y0 = int(round((top + shrink) * scale))
-        x1 = int(round((left + shrink + inner_w) * scale))
-        y1 = int(round((top + shrink + inner_h) * scale))
+        x0 = int(round(left * scale))
+        y0 = int(round(top * scale))
+        x1 = int(round((left + box_w) * scale))
+        y1 = int(round((top + box_h) * scale))
         cv2.rectangle(canvas, (x0, y0), (x1, y1), (0, 165, 255), 1)
 
 
 class ArmorColorClassifier:
-    """复刻 tasks/auto_aim/armor_color.cpp：裁剪检测框后按红蓝通道差分打分判色。"""
+    """复刻 tasks/auto_aim/armor_color.cpp：在判色基础框内按红蓝通道差分打分判色。"""
 
     def __init__(self, min_brightness, min_saturation, stride, shrink):
         self.min_brightness = int(min_brightness)
         self.min_saturation = float(min_saturation)
         self.stride = max(1, int(stride))
-        self.shrink = int(shrink)
+        self.shrink = clamp_color_shrink(shrink)
 
     def score(self, bgr: np.ndarray, box) -> tuple:
         """返回 (red, blue, samples)：仅统计亮度 / 饱和度达标的发光像素。"""
-        x, y, w, h = (int(v) for v in box)
-        x += self.shrink
-        y += self.shrink
-        w -= 2 * self.shrink
-        h -= 2 * self.shrink
+        x, y, w, h = color_sampling_rect(box, self.shrink)
         img_h, img_w = bgr.shape[:2]
         x0, y0 = max(0, x), max(0, y)
         x1, y1 = min(img_w, x + w), min(img_h, y + h)
@@ -759,8 +782,9 @@ class XbhYoloPose:
         armors = []
         for i in np.array(keep).flatten().tolist():
             cand = candidates[int(i)]
-            # 判色在 ROI 局部坐标系下按缩小后的框完成（与 C++ bgr_img / armor.box 一致）
-            color, red, blue = classifier.judge(src, cand["box"], fallback)
+            # 判色基础框 = 四个关键点外接矩形（ROI 局部坐标，与 C++ keypoints_bounding_rect 一致）
+            score_box = keypoints_bounding_rect(cand["points"])
+            color, red, blue = classifier.judge(src, score_box, fallback)
             ratio = _armor_ratio(cand["points"])
             if not np.isfinite(ratio) or ratio <= 0.0:
                 continue
@@ -1256,10 +1280,15 @@ class Session:
             lines.append(("黄=通过饱和度筛选的像素（其余保持原样）", (0, 255, 255)))
         if self.visual_toggles.get("shrink"):
             if detections:
-                lines.append((f"橙框=检测框内缩 {int(self.yolo_values['xbh_color_shrink'])}px "
-                              f"后的判色取样区", (0, 165, 255)))
+                shrink = clamp_color_shrink(self.yolo_values["xbh_color_shrink"])
+                if shrink >= 0:
+                    shrink_text = f"内缩 {shrink}px"
+                else:
+                    shrink_text = f"外扩 {-shrink}px"
+                lines.append((f"橙框=角点外接矩形{shrink_text}后的判色取样区",
+                              (0, 165, 255)))
             else:
-                lines.append(("边框内缩预览：需按 y 开启 YOLO 识别并检出装甲板后显示橙框",
+                lines.append(("边框内缩/外扩预览：需按 y 开启 YOLO 识别并检出装甲板后显示橙框",
                               (0, 165, 255)))
         if self.dirty:
             lines.append(("● 有未保存修改（按 s 写回，按 q 退出）", (0, 200, 255)))
