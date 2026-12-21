@@ -364,8 +364,6 @@ std::list<Armor> XbhYolo11Pose::parse(
   // 组装：逐个把候选下标包装成 Armor；ROI 模式下传入 offset_ 让框/点回到 raw_img 坐标
   std::list<Armor> armors;
   for (const auto & i : indices) {
-    // 判色取样基础框：四个关键点的外接矩形（与 bgr_img 同坐标系，ROI 模式下均为 ROI 局部坐标）
-    const cv::Rect score_box = keypoints_bounding_rect(armors_key_points[i]);
     if (use_roi_) {
       armors.emplace_back(ids[i], confidences[i], boxes[i], armors_key_points[i], offset_);
     } else {
@@ -373,9 +371,10 @@ std::list<Armor> XbhYolo11Pose::parse(
     }
 
     auto & armor = armors.back();
-    // 颜色由传统视觉判色给出：在四角点外接矩形（按 shrink 内缩/外扩）内按红蓝通道差分打分取高分侧
-    // 框无效 / 无发光像素时回退 yaml 的 xbh_armor_color
-    armor.color = color_classifier_.judge(bgr_img, score_box, armor_color_);
+    // 颜色由传统视觉判色给出：在四角点连线四边形（按 shrink 等距内缩/外扩）内
+    // 按红蓝通道差分打分取高分侧；四边形无效 / 无发光像素时回退 yaml 的 xbh_armor_color
+    // （ROI 模式下 armors_key_points[i] 与 bgr_img 同为 ROI 局部坐标）
+    armor.color = color_classifier_.judge(bgr_img, armors_key_points[i], armor_color_);
     armor.name = armor_name_;
     // ratio 为四点重建出的宽高比：超过 big_armor_ratio_ 判大装甲板，否则小装甲板
     // （本赛季阈值取不可达值，实际恒为 small）
@@ -409,14 +408,19 @@ void XbhYolo11Pose::draw_debug(
   tools::draw_text(detection, status, {10, 60}, {255, 0, 255});
 
   for (const auto & armor : armors) {
-    // 判色取样框 = 四个关键点外接矩形（armor.points 已含 ROI 偏移，与原图 img 同坐标系），
-    // 同时把红蓝得分打出来便于现场调参；橙色框为实际取样区（含内缩/外扩）
-    const cv::Rect score_box = keypoints_bounding_rect(armor.points);
-    const auto score = color_classifier_.score(img, score_box);
-    const cv::Rect sampling =
-      color_sampling_rect(score_box, color_classifier_.config().shrink);
-    if (sampling.width > 0 && sampling.height > 0) {
-      cv::rectangle(detection, sampling, cv::Scalar(0, 165, 255), 1);
+    // 判色取样四边形 = 四个关键点连线形成的四边形按 shrink 等距内缩/外扩
+    // （armor.points 已含 ROI 偏移，与原图 img 同坐标系）；同时把红蓝得分打出来便于现场调参
+    const auto sampling_quad =
+      offset_quad(armor.points, color_classifier_.config().shrink);
+    const auto score = color_classifier_.score(img, armor.points);
+    if (sampling_quad.size() >= 3) {
+      for (std::size_t k = 0; k < sampling_quad.size(); ++k) {
+        const auto & a = sampling_quad[k];
+        const auto & b = sampling_quad[(k + 1) % sampling_quad.size()];
+        cv::line(
+          detection, cv::Point(cvRound(a.x), cvRound(a.y)),
+          cv::Point(cvRound(b.x), cvRound(b.y)), cv::Scalar(0, 165, 255), 1);
+      }
     }
     auto info = fmt::format(
       "{:.2f} {} {} {} {:.2f} B{:.0f} R{:.0f}", armor.confidence, COLORS[armor.color],

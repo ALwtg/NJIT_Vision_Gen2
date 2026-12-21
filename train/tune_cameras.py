@@ -21,7 +21,7 @@ YOLO 装甲板识别（按 y 开关，默认关）
   识别相关滑条（分数门限按当前相机来源取 main_/usb_xbh_score_threshold）：
       xbh_score_threshold / xbh_nms_threshold / xbh_kpt_visibility_threshold /
       xbh_color_min_brightness / xbh_color_min_saturation / xbh_color_stride /
-      xbh_color_shrink（正=内缩，负=外扩，范围 -100~100；判色基础框为四角点外接矩形）
+      xbh_color_shrink（正=内缩，负=外扩，范围 -100~100；判色取样区为四角点连线四边形）
 
 写回策略
 --------
@@ -537,42 +537,145 @@ COLOR_SHRINK_MAX = 100
 
 
 def clamp_color_shrink(shrink) -> int:
-    """把判色边框内缩/外扩参数钳制到 [-100, 100]。"""
+    """把判色四边形内缩/外扩参数钳制到 [-100, 100]。"""
     return max(COLOR_SHRINK_MIN, min(COLOR_SHRINK_MAX, int(shrink)))
 
 
-def keypoints_bounding_rect(points) -> tuple:
-    """四个关键点的外接矩形 (x, y, w, h)，floor(min) / ceil(max) 向外取整，与 C++ 一致。"""
-    xs = [float(p[0]) for p in points]
-    ys = [float(p[1]) for p in points]
+def offset_quad(quad, shrink) -> list:
+    """四个角点连线四边形各边沿法线等距偏移 shrink 像素（正=内缩，负=外扩）。
+
+    返回偏移后的顶点列表；输入非法 / 边退化 / 偏移后面积翻转或塌缩时返回 []。
+    算法与 tasks/auto_aim/armor_color.cpp 的 offset_quad 完全一致。
+    """
+    if len(quad) != 4:
+        return []
+    s = clamp_color_shrink(shrink)
+    pts = [(float(p[0]), float(p[1])) for p in quad]
+    if not all(math.isfinite(x) and math.isfinite(y) for x, y in pts):
+        return []
+
+    area2 = 0.0
+    for i in range(4):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % 4]
+        area2 += x1 * y2 - x2 * y1
+    if abs(area2) <= 1e-9:
+        return []
+    if s == 0:
+        return pts
+
+    sign = 1.0 if area2 > 0.0 else -1.0
+    lines = []
+    for i in range(4):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % 4]
+        dx, dy = x2 - x1, y2 - y1
+        length = math.hypot(dx, dy)
+        if length <= 1e-9:
+            return []
+        ux, uy = dx / length, dy / length
+        # 图像坐标系 y 向下：绕向为正时内法线为 (-uy, ux)
+        nx, ny = -uy * sign, ux * sign
+        lines.append((nx, ny, nx * x1 + ny * y1 + s))
+
+    out = []
+    for i in range(4):
+        n1x, n1y, c1 = lines[(i - 1) % 4]
+        n2x, n2y, c2 = lines[i]
+        det = n1x * n2y - n1y * n2x
+        if abs(det) <= 1e-9:
+            return []
+        x = (c1 * n2y - n1y * c2) / det
+        y = (n1x * c2 - c1 * n2x) / det
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return []
+        out.append((x, y))
+
+    area2_out = 0.0
+    for i in range(4):
+        x1, y1 = out[i]
+        x2, y2 = out[(i + 1) % 4]
+        area2_out += x1 * y2 - x2 * y1
+    if abs(area2_out) <= 1e-9 or (area2_out > 0.0) != (area2 > 0.0):
+        return []
+
+    # 偏移后每条边必须与原边同向（内缩过度时边会反向/塌缩，面积绕向却可能仍为正）
+    for i in range(4):
+        j = (i + 1) % 4
+        ex, ey = out[j][0] - out[i][0], out[j][1] - out[i][1]
+        ox, oy = pts[j][0] - pts[i][0], pts[j][1] - pts[i][1]
+        if ex * ox + ey * oy <= 1e-9:
+            return []
+    return out
+
+
+def point_in_polygon(x: float, y: float, poly) -> bool:
+    """点是否在多边形内（含边界），像素按整数网格坐标判定，与 C++ point_in_polygon 一致。"""
+    n = len(poly)
+    if n < 3:
+        return False
+    inside = False
+    j = n - 1
+    for i in range(n):
+        xi, yi = float(poly[i][0]), float(poly[i][1])
+        xj, yj = float(poly[j][0]), float(poly[j][1])
+        cross = (xj - xi) * (y - yi) - (yj - yi) * (x - xi)
+        dot = (x - xi) * (x - xj) + (y - yi) * (y - yj)
+        if abs(cross) <= 1e-9 and dot <= 1e-9:
+            return True
+        if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / (yj - yi) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def points_in_polygon(xs: np.ndarray, ys: np.ndarray, poly) -> np.ndarray:
+    """points_in_polygon 的向量化版本（同式同阈值，供判色掩码批量判定）。"""
+    n = len(poly)
+    if n < 3:
+        return np.zeros(xs.shape, dtype=bool)
+    x = xs.astype(np.float64)
+    y = ys.astype(np.float64)
+    inside = np.zeros(xs.shape, dtype=bool)
+    on_edge = np.zeros(xs.shape, dtype=bool)
+    for i in range(n):
+        j = (i - 1) % n
+        xi, yi = float(poly[i][0]), float(poly[i][1])
+        xj, yj = float(poly[j][0]), float(poly[j][1])
+        cross = (xj - xi) * (y - yi) - (yj - yi) * (x - xi)
+        dot = (x - xi) * (x - xj) + (y - yi) * (y - yj)
+        on_edge |= (np.abs(cross) <= 1e-9) & (dot <= 1e-9)
+        cond = (yi > y) != (yj > y)
+        x_cross = np.zeros_like(x)
+        np.divide((xj - xi) * (y - yi), (yj - yi), out=x_cross, where=cond)
+        x_cross = x_cross + xi
+        inside ^= cond & (x < x_cross)
+    return inside | on_edge
+
+
+def polygon_bounding_rect(poly) -> tuple:
+    """多边形整数格点扫描外接矩形 (x, y, w, h)，含 ceil(max) 格点（与 C++ 一致）。"""
+    xs = [float(p[0]) for p in poly]
+    ys = [float(p[1]) for p in poly]
     x0, y0 = math.floor(min(xs)), math.floor(min(ys))
     x1, y1 = math.ceil(max(xs)), math.ceil(max(ys))
-    return x0, y0, x1 - x0, y1 - y0
-
-
-def color_sampling_rect(box, shrink) -> tuple:
-    """对判色基础框应用内缩/外扩（正=内缩，负=外扩），返回取样框 (x, y, w, h)。"""
-    x, y, w, h = (int(v) for v in box)
-    s = clamp_color_shrink(shrink)
-    return x + s, y + s, w - 2 * s, h - 2 * s
+    return x0, y0, x1 - x0 + 1, y1 - y0 + 1
 
 
 def draw_shrink_boxes(canvas: np.ndarray, detections: list, shrink: int, scale: float) -> None:
-    """在四个关键点外接矩形上应用内缩/外扩后画出橙色判色取样框，用于核对参数。"""
+    """画出四角点连线四边形按 shrink 等距内缩/外扩后的橙色判色取样轮廓。"""
     for det in detections:
-        left, top, box_w, box_h = color_sampling_rect(
-            keypoints_bounding_rect(det["points"]), shrink)
-        if box_w <= 0 or box_h <= 0:
+        poly = offset_quad(det["points"], shrink)
+        if len(poly) < 3:
             continue
-        x0 = int(round(left * scale))
-        y0 = int(round(top * scale))
-        x1 = int(round((left + box_w) * scale))
-        y1 = int(round((top + box_h) * scale))
-        cv2.rectangle(canvas, (x0, y0), (x1, y1), (0, 165, 255), 1)
+        pts = np.array(
+            [[int(round(x * scale)), int(round(y * scale))] for x, y in poly],
+            dtype=np.int32).reshape((-1, 1, 2))
+        cv2.polylines(canvas, [pts], True, (0, 165, 255), 1)
 
 
 class ArmorColorClassifier:
-    """复刻 tasks/auto_aim/armor_color.cpp：在判色基础框内按红蓝通道差分打分判色。"""
+    """复刻 tasks/auto_aim/armor_color.cpp：在判色四边形内按红蓝通道差分打分判色。"""
 
     def __init__(self, min_brightness, min_saturation, stride, shrink):
         self.min_brightness = int(min_brightness)
@@ -580,17 +683,24 @@ class ArmorColorClassifier:
         self.stride = max(1, int(stride))
         self.shrink = clamp_color_shrink(shrink)
 
-    def score(self, bgr: np.ndarray, box) -> tuple:
-        """返回 (red, blue, samples)：仅统计亮度 / 饱和度达标的发光像素。"""
-        x, y, w, h = color_sampling_rect(box, self.shrink)
-        img_h, img_w = bgr.shape[:2]
-        x0, y0 = max(0, x), max(0, y)
-        x1, y1 = min(img_w, x + w), min(img_h, y + h)
-        if x1 <= x0 or y1 <= y0:
+    def score(self, bgr: np.ndarray, quad) -> tuple:
+        """返回 (red, blue, samples)：仅统计取样四边形内亮度 / 饱和度达标的发光像素。"""
+        poly = offset_quad(quad, self.shrink)
+        if len(poly) < 3:
             return 0.0, 0.0, 0
-        patch = bgr[y0:y1:self.stride, x0:x1:self.stride]
-        mask = (brightness_mask(patch, self.min_brightness)
-                & saturation_mask(patch, self.min_saturation))
+        bx, by, bw, bh = polygon_bounding_rect(poly)
+        img_h, img_w = bgr.shape[:2]
+        x0, y0 = max(0, bx), max(0, by)
+        x1, y1 = min(img_w - 1, bx + bw - 1), min(img_h - 1, by + bh - 1)
+        if x1 < x0 or y1 < y0:
+            return 0.0, 0.0, 0
+        xs = np.arange(x0, x1 + 1, self.stride, dtype=np.float64)
+        ys = np.arange(y0, y1 + 1, self.stride, dtype=np.float64)
+        gx, gy = np.meshgrid(xs, ys)
+        mask = points_in_polygon(gx, gy, poly)
+        patch = bgr[y0:y1 + 1:self.stride, x0:x1 + 1:self.stride]
+        mask &= (brightness_mask(patch, self.min_brightness)
+                 & saturation_mask(patch, self.min_saturation))
         pixels = patch[mask].astype(np.int32)
         samples = int(pixels.shape[0])
         if samples == 0:
@@ -600,9 +710,9 @@ class ArmorColorClassifier:
         red = float(np.maximum(0, r - np.maximum(b, g)).sum())
         return red, blue, samples
 
-    def judge(self, bgr: np.ndarray, box, fallback: str) -> tuple:
-        """返回 (color, red, blue)；框无效 / 无发光像素 / 总分为 0 时回退 fallback。"""
-        red, blue, samples = self.score(bgr, box)
+    def judge(self, bgr: np.ndarray, quad, fallback: str) -> tuple:
+        """返回 (color, red, blue)；四边形无效 / 无发光像素 / 总分为 0 时回退 fallback。"""
+        red, blue, samples = self.score(bgr, quad)
         if samples == 0 or (red + blue) <= 0.0:
             return fallback, red, blue
         return ("red" if red > blue else "blue"), red, blue
@@ -782,9 +892,8 @@ class XbhYoloPose:
         armors = []
         for i in np.array(keep).flatten().tolist():
             cand = candidates[int(i)]
-            # 判色基础框 = 四个关键点外接矩形（ROI 局部坐标，与 C++ keypoints_bounding_rect 一致）
-            score_box = keypoints_bounding_rect(cand["points"])
-            color, red, blue = classifier.judge(src, score_box, fallback)
+            # 判色取样区 = 四个关键点连线四边形（ROI 局部坐标，与 C++ 一致）
+            color, red, blue = classifier.judge(src, cand["points"], fallback)
             ratio = _armor_ratio(cand["points"])
             if not np.isfinite(ratio) or ratio <= 0.0:
                 continue
@@ -1285,7 +1394,7 @@ class Session:
                     shrink_text = f"内缩 {shrink}px"
                 else:
                     shrink_text = f"外扩 {-shrink}px"
-                lines.append((f"橙框=角点外接矩形{shrink_text}后的判色取样区",
+                lines.append((f"橙框=角点四边形{shrink_text}后的判色取样区",
                               (0, 165, 255)))
             else:
                 lines.append(("边框内缩/外扩预览：需按 y 开启 YOLO 识别并检出装甲板后显示橙框",
