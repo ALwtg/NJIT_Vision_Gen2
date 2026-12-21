@@ -41,8 +41,8 @@ xbh_armor_width_mm: 125.0 # 左右灯条中心距（两灯条中点连线距离�
 # 判色基础框为模型输出的四个关键点（灯条端部中点）的外接矩形（floor/ceil 向外取整）
 # 打分规则：blue += max(0, B - max(R,G))，red += max(0, R - max(B,G))，总分高的一侧即该装甲板颜色
 # 判色必然启用，无开关；以下 4 项仅影响哪些像素参与统计（均为可选键，缺省用下面这组默认值）
-xbh_color_min_brightness: 90 # 像素最大通道门限（0~255），低于该值视为暗背景，不参与打分
-xbh_color_min_saturation: 0.30 # 饱和度门限 (max-min)/max，表示颜色纯度，越纯的颜色该值越大，低于该值的像素不参与打分
+xbh_color_min_brightness: 74 # 像素最大通道门限（0~255），低于该值视为暗背景，不参与打分
+xbh_color_min_saturation: 0.22 # 饱和度门限 (max-min)/max，表示颜色纯度，越纯的颜色该值越大，低于该值的像素不参与打分
 xbh_color_stride: 1 # 采样步长，1 表示逐像素；框很大时可设 2~3 降低耗时
 xbh_color_shrink: 1 # 判色取样框内缩/外扩像素数（正=内缩，负=外扩，范围 -100~100），避免框边缘混入背景
 xbh_big_armor_ratio: 100.0 # 本赛季只有一种装甲板尺寸（真值 ratio = 中心距/灯条高度 = xbh_armor_width_mm / xbh_lightbar_height_mm，默认≈3.13），统一判为 small
@@ -128,7 +128,7 @@ usb_camera_params:
 
 #####-----工业相机参数-----#####
 camera_name: "hikrobot"
-exposure_ms: 17.4
+exposure_ms:  28.6
 gain: 14.7
 vid_pid: "2bdf:0001"
 
