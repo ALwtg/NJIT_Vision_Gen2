@@ -24,7 +24,7 @@ xbh_kpt_values: 3
 # 该索引把模型顺序映射成 Armor/Solver 要求的 左上、右上、右下、左下（灯条端部中点，直接作为 PnP 物点）
 xbh_kpt_indices: [0, 2, 3, 1]
 # 关键点可见度门限（visibility 低于该值的检测直接丢弃，0 表示不过滤）
-xbh_kpt_visibility_threshold: 0.0
+xbh_kpt_visibility_threshold: 0
 # 分数门限（真实门限）：低于该分数的 anchor 在 NMS 前就被丢弃，分主相机 / USB 全向两套
 main_xbh_score_threshold: 0.7 # 主相机自瞄实例
 usb_xbh_score_threshold: 0.7 # USB 全向感知实例
@@ -34,8 +34,8 @@ xbh_armor_name: "sentry" # 模型不分编号，暂按哨兵处理（priority/ro
 
 #####-----装甲板实测尺寸（Solver PnP 物点：{0, ±W/2, ±L/2}，对应灯条上下端中点）-----#####
 # 新模型输出为灯条端部中点，请在此填写实测值（单位 mm）；缺键或 <=0 时回退 40mm / 125mm
-xbh_lightbar_height_mm: 40.0 # 单根灯条高度（上下端中点距离，左右灯条等高）
-xbh_armor_width_mm: 125.0 # 左右灯条中心距（两灯条中点连线距离）
+xbh_lightbar_height_mm: 102.6 # 单根灯条高度（上下端中点距离，左右灯条等高）
+xbh_armor_width_mm: 96.8 # 左右灯条中心距（两灯条中点连线距离）
 
 #####-----装甲板传统视觉判色（四角点连线四边形 + 红蓝通道差分打分）-----#####
 # 判色取样区为模型输出的四个关键点（灯条端部中点）按顺序连线形成的四边形
@@ -44,7 +44,7 @@ xbh_armor_width_mm: 125.0 # 左右灯条中心距（两灯条中点连线距离�
 xbh_color_min_brightness: 74 # 像素最大通道门限（0~255），低于该值视为暗背景，不参与打分
 xbh_color_min_saturation: 0.22 # 饱和度门限 (max-min)/max，表示颜色纯度，越纯的颜色该值越大，低于该值的像素不参与打分
 xbh_color_stride: 1 # 采样步长，1 表示逐像素；框很大时可设 2~3 降低耗时
-xbh_color_shrink: 1 # 判色四边形内缩/外扩像素数（正=内缩，负=外扩，各边沿法线等距偏移，范围 -100~100）
+xbh_color_shrink: -16 # 判色四边形内缩/外扩像素数（正=内缩，负=外扩，各边沿法线等距偏移，范围 -100~100）
 xbh_big_armor_ratio: 100.0 # 本赛季只有一种装甲板尺寸（真值 ratio = 中心距/灯条高度 = xbh_armor_width_mm / xbh_lightbar_height_mm，默认≈3.13），统一判为 small
 xbh_debug: true # 主相机检测可视化（imshow "xbh detection"）
 
