@@ -1,0 +1,6 @@
+#删除上次的记录
+sudo rm power_log.txt
+#开始功率记录
+sudo stdbuf -oL turbostat --interval 0.1 --show PkgWatt > power_log.txt 2>&1
+#读取功率信息
+tail -20 power_log.txt

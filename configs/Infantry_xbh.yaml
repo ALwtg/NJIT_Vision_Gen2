@@ -1,0 +1,127 @@
+enemy_color: "blue"
+# 敌方装甲板颜色：Decider::armor_filter 按它过滤，颜色不符的装甲板（自家/队友）直接丢弃
+# 主相机装甲板颜色已由传统视觉判色给出，该值必须与实际敌方颜色一致，否则会全部被滤掉
+# enemy_color: "red"
+
+
+#####-----神经网络参数-----#####
+# 步兵自瞄使用下方 XBH YOLO11-POSE（assets/best.onnx），不再构造历史 YOLO 工厂
+# （yolov5 / yolov8 / yolo11），因此 yolo_name / classify_model / yolov5_model_path /
+# threshold / min_confidence / use_traditional 及传统方法参数均已移除
+device: CPU
+
+#####-----XBH YOLO11-POSE（主相机自瞄）-----#####
+# 4 点 1-pose 模型：input [1,3,544,736] float32 / output [1,17,anchors]
+# head=Pose, nc=1, kpt_shape=[4,3]（通道数 = 4 + nc + 4*3 = 17）
+# 输入尺寸以 onnx 实际输入为准，下面两行仅作兜底
+xbh_yolo11_model_path: assets/best.onnx
+xbh_input_width: 736
+xbh_input_height: 544
+xbh_class_num: 1
+xbh_kpt_num: 4
+xbh_kpt_values: 3
+# 模型关键点原始顺序：0 左灯条上端中点、1 左灯条下端中点、2 右灯条上端中点、3 右灯条下端中点
+# 该索引把模型顺序映射成 Armor/Solver 要求的 左上、右上、右下、左下（灯条端部中点，直接作为 PnP 物点）
+xbh_kpt_indices: [0, 2, 3, 1]
+# 关键点可见度门限（visibility 低于该值的检测直接丢弃，0 表示不过滤）
+xbh_kpt_visibility_threshold: 0.0
+# 分数门限（真实门限）：低于该分数的 anchor 在 NMS 前就被丢弃；Decider::armor_filter 也读同一个键
+main_xbh_score_threshold: 0.7
+xbh_nms_threshold: 0.3
+xbh_armor_color: "blue" # 仅作判色兜底：判色框无效/无发光像素时才用该值（正常颜色由下方 xbh_color_* 传统视觉判色给出）
+xbh_armor_name: "sentry" # 模型不分编号，暂统一按 sentry 处理（影响 priority 与 decider 过滤分支）
+
+#####-----装甲板实测尺寸（Solver PnP 物点：{0, ±W/2, ±L/2}，对应灯条上下端中点）-----#####
+# 新模型输出为灯条端部中点，请在此填写实测值（单位 mm）；缺键或 <=0 时回退 40mm / 125mm
+xbh_lightbar_height_mm: 40.0 # 单根灯条高度（上下端中点距离，左右灯条等高）
+xbh_armor_width_mm: 125.0 # 左右灯条中心距（两灯条中点连线距离）
+
+#####-----装甲板传统视觉判色（四角点连线四边形 + 红蓝通道差分打分）-----#####
+# 判色取样区为模型输出的四个关键点（灯条端部中点）按顺序连线形成的四边形
+# 打分规则：blue += max(0, B - max(R,G))，red += max(0, R - max(B,G))，总分高的一侧即该装甲板颜色
+# 判色必然启用，无开关；以下 4 项仅影响哪些像素参与统计（均为可选键，缺省用下面这组默认值）
+xbh_color_min_brightness: 74 # 像素最大通道门限（0~255），低于该值视为暗背景，不参与打分
+xbh_color_min_saturation: 0.22 # 饱和度门限 (max-min)/max，表示颜色纯度，越纯的颜色该值越大，低于该值的像素不参与打分
+xbh_color_stride: 1 # 采样步长，1 表示逐像素；框很大时可设 2~3 降低耗时
+xbh_color_shrink: 1 # 判色四边形内缩/外扩像素数（正=内缩，负=外扩，各边沿法线等距偏移，范围 -100~100）
+xbh_big_armor_ratio: 100.0 # 本赛季只有一种装甲板尺寸（真值 ratio = 中心距/灯条高度 = xbh_armor_width_mm / xbh_lightbar_height_mm，默认≈3.13），统一判为 small
+xbh_debug: true # 主相机检测可视化（imshow "xbh detection"）
+
+#####-----ROI-----##### 
+roi: 
+  x: 420
+  y: 50
+  width: 600
+  height: 600
+
+use_roi: false
+
+#####-----decider参数-----#####
+# 步兵只跑主相机自瞄，不启用 USB 全向感知（decider.decide / USBCamera 均不构造），
+# 但 Decider 构造时会无条件读取以下字段（缺键抛异常），故保留一份占位值
+image_width: 640
+image_height: 360
+fov_h: 57.7
+fov_v: 56.7
+new_fov_h: 110
+new_fov_v: 80
+mode: 1
+
+#####-----工业相机参数-----#####
+camera_name: "hikrobot"
+exposure_ms: 1.2
+gain: 16.9
+vid_pid: "2bdf:0001"
+
+#####-----cboard参数-----#####
+quaternion_canid: 0x100
+bullet_speed_canid: 0x101
+send_canid: 0xff
+can_interface: "can0"
+
+#####-----自瞄帧下发方式-----#####
+# direct_can        = 本进程直接写 can0/send_canid（与旧 io::CBoard 行为一致）
+# ros_publish（默认）= 8 字节帧发布到 aim_cmd_topic，由 can_command_node 与导航帧合并后唯一写 can0/0xFF
+# 步兵本机未跑 can_command_node，故用 direct_can
+aim_can_mode: "direct_can"
+# aim_cmd_topic: "/aim_cmd"
+
+#####-----弹速-----#####
+# 0  = 使用下位机反馈的实时弹速（xbh_cboard.bullet_speed）
+# >0 = 忽略下位机反馈，强制使用该固定弹速（m/s）；电控未上报（发 0）或上报不准时用
+bullet_speed: 24
+
+#####-----tracker参数-----#####
+min_detect_count: 5
+max_temp_lost_count: 15
+outpost_max_temp_lost_count: 75
+
+#####-----aimer参数-----#####
+# Yaw2
+# +逆时针
+yaw_offset: -5 # degree -2.5   偏右了：增大 yaw_offset
+pitch_offset: 3 # degree 2     打高了：增大 pitch_offset
+comming_angle: 65 # degree     增大 comming_angle 打侧面的装甲板
+leaving_angle: 39 # degree     增大 leaving_angle 发射子弹更激进
+decision_speed: 7 # rad/s      增大 decision_speed 更不容易进入高速模式 （小陀螺明显跟不上就增大）
+high_speed_delay_time: 0.03 # s    增大 high_speed_delay_time 对高速目标提前量更大
+low_speed_delay_time: 0.015 # s planner use this value
+
+#####-----shooter参数-----#####
+first_tolerance: 2 # 近距离射击容差，degree
+second_tolerance: 1 # 远距离射击容差，degree
+judge_distance: 2 #距离判断阈值
+auto_fire: true # 是否由自瞄控制射击
+
+#####-----工业相机标定参数-----#####
+
+R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
+
+# 相机同理想情况的偏角: yaw-2.28 pitch-5.85 roll-2.03 degree
+R_camera2gimbal: [0.043321546156690482, -0.10037487104849185, 0.99400610103791243, -0.9984423586316874, -0.039362976957535212, 0.039540011823892385, 0.035158215662725742, -0.99417073046184545, -0.10192378802013824]
+t_camera2gimbal: [-0.42329331351538246, -0.57284237179694897, 1.0865972105577824]
+
+# Infantry
+# 重投影误差: 0.1801px
+camera_matrix: [1711.7284834664895, 0, 730.1864781714072, 0, 1709.3317500181433, 541.47435971682944, 0, 0, 1]
+distort_coeffs: [-0.05222605355321365, 0.036759332364404498, -0.0026035075183112109, 0.0013792838430021104, 0]

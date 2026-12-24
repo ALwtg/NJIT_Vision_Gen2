@@ -39,7 +39,7 @@ add_executable(uav_debug src/uav_debug.cpp)
 add_executable(gbl_test src/gbl_test.cpp)
 add_executable(mpc_test src/mpc_test.cpp)
 add_executable(infantry_test src/infantry_test.cpp)
-add_executable(infantry src/infantry.cpp)
+add_executable(infantry src/Infantry_xbh.cpp)
 add_executable(hero_test src/hero_test.cpp)
 add_executable(hero src/hero.cpp)
 
@@ -57,7 +57,7 @@ target_link_libraries(sentry_xbh ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim omnip
 target_link_libraries(gbl_test ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim auto_buff tools io)
 target_link_libraries(mpc_test ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim auto_buff tools io)
 target_link_libraries(infantry_test ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim auto_buff tools io)
-target_link_libraries(infantry ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim auto_buff tools io)
+target_link_libraries(infantry ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim omniperception tools io)
 target_link_libraries(hero_test ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim auto_buff tools io)
 target_link_libraries(hero ${OpenCV_LIBS} fmt::fmt yaml-cpp auto_aim auto_buff tools io)
 

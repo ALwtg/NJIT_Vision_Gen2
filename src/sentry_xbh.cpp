@@ -155,7 +155,7 @@ int main(int argc, char * argv[])
 
     /// 发射逻辑
     command.shoot = shooter.shoot(command, aimer, targets, gimbal_pos);
-    command.shoot = test;
+    command.shoot = test;//自动开火就注释这一段
 
     /// 调试显示：在算完 command 之后绘制，文本与当前帧同源，不再晚一帧
     /// 左上角 target = aimer/decider 输出的目标角，gimbal = 四元数解算的云台角（degree）

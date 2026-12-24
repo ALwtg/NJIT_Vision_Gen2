@@ -148,7 +148,7 @@ aim_cmd_topic: "/aim_cmd"
 #####-----弹速-----#####
 # 0  = 使用下位机 0x110 帧反馈的实时弹速（xbh_cboard.bullet_speed）
 # >0 = 忽略下位机反馈，强制使用该固定弹速（m/s）；电控未上报（发 0）或上报不准时用
-bullet_speed: 16
+bullet_speed: 16.5
 
 #####-----tracker参数-----#####
 min_detect_count: 5
