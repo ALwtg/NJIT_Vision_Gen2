@@ -23,7 +23,7 @@
 namespace io
 {
 // 哨兵（xbh）专有 C 板通信，报文协议与 tests/web_teleop_can.py 一致：
-//   data[0]    bit0 = control, bit1 = shoot
+//   data[0]    bit0 = control, bit1 = shoot, bit2 = deploy（部署模式）
 //   data[1..2] yaw   int16 大端，单位 0.01 度（wrap 到 [-180, 180)）
 //   data[3..4] pitch int16 大端，单位 0.01 度
 //   data[5..7] vx / vy 各 12 位补码，单位 1/200 m/s（自瞄不控底盘，固定填 0）

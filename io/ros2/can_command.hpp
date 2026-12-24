@@ -30,10 +30,11 @@ struct CanCommandParams
 
 // CAN 指令汇聚节点：订阅导航 / 自瞄两路 8 字节帧，合并成完整一帧，按 send_period_ms 周期
 // 唯一写者身份直写总线。合并规则：
-//   out[0]    = nav.control | aim.shoot
+//   out[0]    = nav.control | aim.shoot | (nav.deploy | aim.deploy)
 //   out[1..4] = aim 帧的 yaw/pitch（自瞄超时保持最后一帧角度，避免云台回 0 点）
 //   out[5..7] = nav 帧的 vx/vy（导航超时全 0 = 停车，安全侧）
-// 自瞄超时会把 shoot 位清零（角度保留），防止自瞄进程挂掉后持续开火。
+// 自瞄超时会把 shoot 位清零（角度保留），防止自瞄进程挂掉后持续开火；
+// deploy 位（data[0] bit2）两路按位或，超时清掉该路的位。
 class CanCommand : public rclcpp::Node
 {
 public:

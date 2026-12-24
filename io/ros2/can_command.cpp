@@ -126,8 +126,12 @@ void CanCommand::merge_and_send()
 
   CanFrame8 out{};  // 初值全 0，未被任何一侧覆盖的字节即为 0
 
-  // data[0]: control 来自导航，shoot 来自自瞄；自瞄超时清 shoot（进程挂掉后不再开火）
-  out[0] = static_cast<uint8_t>((nav_ok ? (nav[0] & 0x01U) : 0U) | (aim_ok ? (aim[0] & 0x02U) : 0U));
+  // data[0]: control 来自导航，shoot 来自自瞄，deploy 为导航/自瞄按位或（两方都为 0 才 0）；
+  // 某一路超时则清掉该路的位（自瞄超时清 shoot/deploy，导航超时清 control/deploy），另一路仍可置 1
+  const uint8_t nav_deploy = (nav_ok && (nav[0] & 0x04U)) ? 0x04U : 0U;
+  const uint8_t aim_deploy = (aim_ok && (aim[0] & 0x04U)) ? 0x04U : 0U;
+  out[0] = static_cast<uint8_t>((nav_ok ? (nav[0] & 0x01U) : 0U) |
+                                (aim_ok ? (aim[0] & 0x02U) : 0U) | nav_deploy | aim_deploy);
 
   // data[1..4]: yaw / pitch 全部来自自瞄；自瞄超时保持最后一帧角度（未收到过时为 0）
   for (int i = 1; i <= 4; ++i) out[i] = aim[i];
