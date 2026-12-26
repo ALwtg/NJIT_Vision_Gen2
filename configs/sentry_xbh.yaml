@@ -128,8 +128,8 @@ usb_camera_params:
 
 #####-----工业相机参数-----#####
 camera_name: "hikrobot"
-exposure_ms:  28.6
-gain: 14.7
+exposure_ms:  1.3
+gain: 25.9
 vid_pid: "2bdf:0001"
 
 #####-----cboard参数-----#####
